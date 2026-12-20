@@ -641,13 +641,13 @@ mod tests {
         // First entry must be uncompressed mimetype.
         {
             let first = zip.by_index(0).unwrap();
-            assert_eq!(first.name(), "mimetype");
+            assert_eq!(first.name().unwrap(), "mimetype");
             assert_eq!(first.compression(), CompressionMethod::Stored);
         }
 
         // No iBooks display-options.xml.
         let names: Vec<String> = (0..zip.len())
-            .map(|i| zip.by_index(i).unwrap().name().to_string())
+            .map(|i| zip.by_index(i).unwrap().name().unwrap().into_owned())
             .collect();
         assert!(!names.iter().any(|n| n.contains("ibooks.display-options")));
         assert!(names.contains(&"OEBPS/nav.xhtml".to_string()));

@@ -118,17 +118,20 @@ where
         if entry.is_dir() {
             continue;
         }
+        let entry_name = entry
+            .name()
+            .map_err(|e| SourceError::Archive(format!("invalid zip entry name: {e}")))?
+            .into_owned();
         // Reject symlinks stored inside zip archives.
         if let Some(mode) = entry.unix_mode()
             && (mode & 0o170000) == 0o120000
         {
             return Err(SourceError::SecurityViolation(format!(
-                "zip archive contains symlink entry: {}",
-                entry.name()
+                "zip archive contains symlink entry: {entry_name}"
             )));
         }
 
-        let target = sanitize_zip_entry_path(extract_dir, entry.name())?;
+        let target = sanitize_zip_entry_path(extract_dir, &entry_name)?;
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -145,8 +148,7 @@ where
             total_written = total_written.saturating_add(n as u64);
             if file_written > limits.max_single_file_bytes {
                 return Err(SourceError::Archive(format!(
-                    "zip entry '{}' exceeded single-file limit",
-                    entry.name()
+                    "zip entry '{entry_name}' exceeded single-file limit"
                 )));
             }
             if total_written > limits.max_total_bytes {
