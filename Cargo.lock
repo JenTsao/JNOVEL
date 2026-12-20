@@ -1434,7 +1434,9 @@ dependencies = [
  "jnovel-sources",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]
