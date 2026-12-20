@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Jnovel.Contracts</RootNamespace>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>Jnovel.App</RootNamespace>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <NativeBuildProfile Condition="'$(Configuration)' == 'Release'">release</NativeBuildProfile>
+    <NativeBuildProfile Condition="'$(NativeBuildProfile)' == ''">debug</NativeBuildProfile>
+    <NativeLibDir>$(MSBuildThisFileDirectory)..\..\..\target\$(NativeBuildProfile)</NativeLibDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" />
+    <PackageReference Include="Avalonia.Desktop" />
+    <PackageReference Include="Avalonia.Fonts.Inter" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
+    <PackageReference Include="CommunityToolkit.Mvvm" />
+    <PackageReference Include="FluentAvaloniaUI" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Jnovel.Contracts\Jnovel.Contracts.csproj" />
+    <ProjectReference Include="..\Jnovel.Interop\Jnovel.Interop.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="$(NativeLibDir)\jnovel_ffi.dll"
+          Condition="Exists('$(NativeLibDir)\jnovel_ffi.dll')"
+          Link="jnovel_ffi.dll"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(NativeLibDir)\libjnovel_ffi.so"
+          Condition="Exists('$(NativeLibDir)\libjnovel_ffi.so')"
+          Link="libjnovel_ffi.so"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(NativeLibDir)\libjnovel_ffi.dylib"
+          Condition="Exists('$(NativeLibDir)\libjnovel_ffi.dylib')"
+          Link="libjnovel_ffi.dylib"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

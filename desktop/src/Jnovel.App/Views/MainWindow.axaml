@@ -1,0 +1,103 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Jnovel.App.ViewModels"
+        xmlns:models="using:Jnovel.Contracts"
+        x:Class="Jnovel.App.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Title="Jnovel — Rust + Avalonia 跨平台小说下载器 (M0)"
+        Width="980"
+        Height="680"
+        MinWidth="760"
+        MinHeight="520"
+        WindowStartupLocation="CenterScreen">
+  <Grid RowDefinitions="Auto,Auto,*,Auto" Margin="20" RowSpacing="14">
+    <!-- Header status card -->
+    <Border Grid.Row="0" CornerRadius="10" Padding="16" BorderThickness="1"
+            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+            Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+        <StackPanel Spacing="4">
+          <TextBlock Text="Jnovel 跨平台桌面骨架（M0 连通性验证）" FontSize="20" FontWeight="SemiBold" />
+          <TextBlock Text="{Binding StatusTitle}" FontSize="14" Opacity="0.92" />
+          <TextBlock Text="{Binding StatusDetail}" FontSize="12" Opacity="0.68" />
+        </StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Button Content="重新探测引擎" Command="{Binding RefreshCommand}" />
+          <Button Content="运行异步自检" Command="{Binding RunSmokeTaskCommand}" IsEnabled="{Binding !IsTaskRunning}" Classes="accent" />
+          <Button Content="取消任务" Command="{Binding CancelSmokeTaskCommand}" IsEnabled="{Binding IsTaskRunning}" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- Progress bar -->
+    <Border Grid.Row="1" CornerRadius="10" Padding="14" BorderThickness="1"
+            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+            Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
+      <StackPanel Spacing="6">
+        <TextBlock Text="{Binding ProgressText}" FontSize="13" />
+        <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressPercent}" Height="8" />
+      </StackPanel>
+    </Border>
+
+    <!-- Sources & Formats -->
+    <Grid Grid.Row="2" ColumnDefinitions="*,*" ColumnSpacing="14">
+      <Border Grid.Column="0" CornerRadius="10" Padding="14" BorderThickness="1"
+              BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+              Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
+        <DockPanel LastChildFill="True">
+          <TextBlock DockPanel.Dock="Top" Text="已注册书源骨架（jnovel-sources）" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" />
+          <ScrollViewer>
+            <ItemsControl ItemsSource="{Binding Sources}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="models:SourceInfoDto">
+                  <Border CornerRadius="6" Padding="10" Margin="0,0,0,8"
+                          Background="{DynamicResource ControlFillColorSecondaryBrush}">
+                    <StackPanel Spacing="3">
+                      <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                      <TextBlock Text="{Binding Id, StringFormat='ID: {0}'}" FontSize="11" Opacity="0.7" />
+                      <TextBlock Text="{Binding Note}" FontSize="12" TextWrapping="Wrap" Opacity="0.82" />
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </DockPanel>
+      </Border>
+
+      <Border Grid.Column="1" CornerRadius="10" Padding="14" BorderThickness="1"
+              BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+              Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
+        <DockPanel LastChildFill="True">
+          <TextBlock DockPanel.Dock="Top" Text="一期导出格式（jnovel-export）" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" />
+          <ScrollViewer>
+            <ItemsControl ItemsSource="{Binding Formats}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="models:ExportFormatInfoDto">
+                  <Border CornerRadius="6" Padding="10" Margin="0,0,0,8"
+                          Background="{DynamicResource ControlFillColorSecondaryBrush}">
+                    <StackPanel Spacing="3">
+                      <TextBlock Text="{Binding Label}" FontWeight="SemiBold" />
+                      <TextBlock Text="{Binding Extension, StringFormat='输出: {0}'}" FontSize="11" Opacity="0.7" />
+                      <TextBlock Text="{Binding Description}" FontSize="12" TextWrapping="Wrap" Opacity="0.82" />
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </DockPanel>
+      </Border>
+    </Grid>
+
+    <!-- Event logs -->
+    <Border Grid.Row="3" CornerRadius="10" Padding="12" Height="160" BorderThickness="1"
+            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+            Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
+      <DockPanel LastChildFill="True">
+        <TextBlock DockPanel.Dock="Top" Text="Rust 事件回调日志" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,6" />
+        <ListBox ItemsSource="{Binding Logs}" FontFamily="Consolas, monospace" FontSize="12" />
+      </DockPanel>
+    </Border>
+  </Grid>
+</Window>

@@ -1,0 +1,25 @@
+# Reference repositories (read-only)
+/3apart/
+
+# Rust
+/target/
+
+# .NET
+**/bin/
+**/obj/
+**/TestResults/
+*.user
+*.suo
+
+# Runtime data & local secrets
+/data/
+/downloads/
+/logs/
+config/config.local.toml
+
+# IDE & OS
+.vs/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

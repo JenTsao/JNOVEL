@@ -1,0 +1,66 @@
+{
+  "$schema_note": "Jnovel generic book source rule schema v1 (clean-room design, durations in milliseconds)",
+  "id": "example-site",
+  "name": "示例书源模板",
+  "url": "https://example.com/",
+  "language": "zh-CN",
+  "encoding": "auto",
+  "need_proxy": false,
+  "ignore_ssl": false,
+  "enabled": false,
+  "search": {
+    "disabled": false,
+    "url": "https://example.com/search?q=%s",
+    "method": "get",
+    "data": "",
+    "cookies": {},
+    "headers": {},
+    "result": "ul.result-list > li",
+    "book_name": "a.title",
+    "author": "span.author",
+    "category": "span.category",
+    "latest_chapter": "a.latest",
+    "last_update_time": "span.updated",
+    "status": "span.status",
+    "word_count": "span.words",
+    "next_page": "a.next@href"
+  },
+  "book": {
+    "url": "https://example.com/book/(\\d+)/",
+    "book_name": "",
+    "author": "",
+    "intro": "",
+    "category": "",
+    "cover_url": "",
+    "latest_chapter": "",
+    "status": ""
+  },
+  "toc": {
+    "url": "https://example.com/book/%s/",
+    "list": "",
+    "item": "ul.chapter-list > li > a",
+    "is_desc": false,
+    "next_page": ""
+  },
+  "chapter": {
+    "title": "h1.chapter-title",
+    "content": "div.chapter-content",
+    "paragraph_tag_closed": true,
+    "paragraph_tag": "<br>+",
+    "filter_text": "",
+    "filter_tags": "script,style,div.ads",
+    "next_page": "",
+    "next_page_in_js": "",
+    "next_chapter_link": "",
+    "rate_limit_markers": ["访问太频繁", "请求过于频繁"]
+  },
+  "crawl": {
+    "concurrency": 4,
+    "timeout_ms": 15000,
+    "min_interval_ms": 300,
+    "max_interval_ms": 800,
+    "max_attempts": 3,
+    "retry_min_interval_ms": 1500,
+    "retry_max_interval_ms": 4000
+  }
+}

@@ -1,0 +1,39 @@
+# Jnovel default configuration template (no secrets or private keys)
+
+data_dir = "./data"
+download_dir = "./downloads"
+log_level = "info"
+
+[network]
+timeout_ms = 15000
+max_retries = 3
+min_interval_ms = 200
+max_interval_ms = 500
+# Optional global proxy, e.g. "http://127.0.0.1:7890" or "socks5://127.0.0.1:1080"
+proxy_url = ""
+allow_private_network = false
+
+[scheduler]
+max_concurrent_tasks = 2
+progress_throttle_ms = 100
+
+[export]
+default_format = "epub" # "txt" | "chapter_txt" | "epub"
+txt_encoding = "utf-8"  # "utf-8" | "utf-8-bom" | "gb18030"
+chinese_conversion = "keep" # "keep" | "zh-hans" | "zh-hant" | "zh-tw"
+first_line_indent_em = 2.0
+embed_images = true
+archive_existing = true
+
+[sources.tomato]
+enabled = true
+# User-configured third-party content endpoints (no closed-source binary required)
+api_endpoints = []
+directory_interval_ms = 800
+
+[sources.qimao]
+enabled = false
+# Leave empty until configured by the user (no hardcoded private keys or signing salts)
+api_base_url = ""
+chapter_api_base_url = ""
+decrypt_key_hex = ""
