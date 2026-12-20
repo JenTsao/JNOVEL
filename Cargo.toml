@@ -25,7 +25,7 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 
 aes = "0.8"
-base64 = "0.22"
+base64 = "0.23"
 boa_engine = { version = "0.22.0", default-features = false }
 cbc = { version = "0.1", features = ["std"] }
 chardetng = "0.1"
