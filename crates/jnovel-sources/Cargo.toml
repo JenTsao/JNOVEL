@@ -7,6 +7,22 @@ authors.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+base64.workspace = true
+boa_engine.workspace = true
+futures-util.workspace = true
 jnovel-core.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+scraper.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+aes.workspace = true
+cbc.workspace = true
+hex.workspace = true
+tempfile.workspace = true
+zip.workspace = true
