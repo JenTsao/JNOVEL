@@ -38,7 +38,7 @@ quick-xml = "0.42.0"
 regex = "1.13.2"
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls", "cookies", "gzip", "deflate", "brotli", "json", "socks", "stream", "charset", "http2"] }
 scraper = "0.29.0"
-sha1 = "0.10"
+sha1 = "0.11"
 sha2 = "0.10"
 tempfile = "3.27.0"
 toml = "0.8"
