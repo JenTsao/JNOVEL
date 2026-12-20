@@ -293,7 +293,6 @@ impl EngineState {
                 }))
             }
             EngineRequest::ParseInput { raw } => {
-                let cfg = self.current_config();
                 let sources = self.all_sources();
                 let rule_prefixes: Vec<(String, String)> = sources
                     .iter()

@@ -371,4 +371,12 @@ sequenceDiagram
 3. **规则 JS 沙箱**：已确认纯 Rust **`boa_engine`**（Windows MSVC 零 C 工具链编译风险）。
 4. **开源协议**：暂按 **MIT**（如需改为 Apache-2.0 可随时调整）。
 
-当前进入 **M0（骨架与双端连通性验证）** 实施阶段。
+当前 **M0–M6 一期交付已完成**，详见 [README.md](README.md)：
+
+- [x] **M0**：Cargo Workspace + .NET 9 Avalonia 11 + `jnovel-ffi` (`csbindgen`) 连通性与首次提交（`8abc5a9`）
+- [x] **M1 (`jnovel-core`)**：编码探测、智能输入与 SSRF/Zip-Slip 防护、HTTP 限速退避、JSONL 断点续传、AES-128-CBC 缓存包流水线、任务调度与日志脱敏（`6adec65`，19/19 单测通过）
+- [x] **M2 (`jnovel-export`)**：DOM 清洗与实体保留、`zhconv` 简繁转换、安全文件名、单/分章 TXT、EPUB 3.0 双导航与图片嗅探（`6adec65`，9/9 单测通过）
+- [x] **M3 (`jnovel-sources`)**：Schema v1 JSON 规则引擎（`boa_engine` 沙箱 + 聚合搜索排序）、Tomato 适配器、七猫缓存包骨架与本地 Mock 全链路集成测试（`a3eecd8`，8/8 单测与集成测试通过）
+- [x] **M4 (`jnovel-ffi`)**：全量 JSON 命令、事件节流回调与 `csbindgen` 绑定（`230fc22`，3/3 Rust FFI 测试通过）
+- [x] **M5 (`desktop/`)**：Avalonia 11 + FluentAvaloniaUI 6 大视图、批量事件合帧与 FFI 端到端测试（`230fc22`，3/3 .NET 集成测试通过，启动冒烟验证通过）
+- [x] **M6**：发布脚本 `scripts/publish-win-x64.ps1`、`README.md` 与收尾验证
