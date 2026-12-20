@@ -21,6 +21,8 @@ pub struct PipelineConfig {
     pub batch_size: usize,
     pub min_interval_ms: u64,
     pub max_interval_ms: u64,
+    pub deferred_retries: u32,
+    pub deferred_retry_delay_ms: u64,
     pub mode: DownloadMode,
 }
 
@@ -31,6 +33,8 @@ impl Default for PipelineConfig {
             batch_size: 1,
             min_interval_ms: 0,
             max_interval_ms: 0,
+            deferred_retries: 1,
+            deferred_retry_delay_ms: 1_200,
             mode: DownloadMode::Resume,
         }
     }
@@ -256,6 +260,92 @@ where
         );
     }
 
+    // Deferred retry pass for transient failures (rate-limits often clear by end of book).
+    for pass in 0..cfg.deferred_retries {
+        if report.failed_chapter_ids.is_empty() {
+            break;
+        }
+        if !pause.wait_if_paused(cancel).await {
+            return Err(SourceError::Cancelled);
+        }
+        if cfg.deferred_retry_delay_ms > 0 {
+            let wait_ms = cfg
+                .deferred_retry_delay_ms
+                .saturating_mul((pass + 1) as u64);
+            tokio::select! {
+                _ = sleep(Duration::from_millis(wait_ms)) => {}
+                _ = cancel.cancelled() => return Err(SourceError::Cancelled),
+            }
+        }
+        let failed_set: std::collections::HashSet<String> =
+            report.failed_chapter_ids.iter().cloned().collect();
+        let retry_chapters: Vec<ChapterRef> = selected_chapters
+            .iter()
+            .filter(|c| failed_set.contains(&c.id))
+            .cloned()
+            .collect();
+        if retry_chapters.is_empty() {
+            break;
+        }
+
+        on_progress(
+            completed,
+            total,
+            &format!(
+                "延迟重试第 {} 轮（剩余 {} 章）…",
+                pass + 1,
+                retry_chapters.len()
+            ),
+        );
+
+        let mut still_failed = Vec::new();
+        for ch in retry_chapters {
+            if !pause.wait_if_paused(cancel).await {
+                return Err(SourceError::Cancelled);
+            }
+            let (ok, failed) = fetch_batch_with_bisect(
+                source.as_ref(),
+                book,
+                std::slice::from_ref(&ch),
+                ctx,
+                cancel,
+            )
+            .await;
+            for payload in ok {
+                cache.append_chapter_entry(&ChapterJournalEntry {
+                    chapter_id: payload.id.clone(),
+                    index: ch.index,
+                    title: if payload.title.trim().is_empty() {
+                        ch.title.clone()
+                    } else {
+                        payload.title
+                    },
+                    volume: ch.volume.clone(),
+                    status: ChapterStatus::Ok,
+                    content_xhtml: Some(payload.content_xhtml),
+                    error: None,
+                    timestamp_ms: now_ms(),
+                })?;
+                report.fetched_ok += 1;
+                report.failed = report.failed.saturating_sub(1);
+            }
+            for (failed_ch, err_msg) in failed {
+                cache.append_chapter_entry(&ChapterJournalEntry {
+                    chapter_id: failed_ch.id.clone(),
+                    index: failed_ch.index,
+                    title: failed_ch.title.clone(),
+                    volume: failed_ch.volume.clone(),
+                    status: ChapterStatus::Failed,
+                    content_xhtml: None,
+                    error: Some(err_msg),
+                    timestamp_ms: now_ms(),
+                })?;
+                still_failed.push(failed_ch.id);
+            }
+        }
+        report.failed_chapter_ids = still_failed;
+    }
+
     Ok(report)
 }
 
@@ -390,6 +480,8 @@ mod tests {
             batch_size: 4,
             min_interval_ms: 0,
             max_interval_ms: 0,
+            deferred_retries: 0,
+            deferred_retry_delay_ms: 0,
             mode: DownloadMode::Resume,
         };
         let cancel = CancellationToken::new();

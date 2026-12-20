@@ -171,7 +171,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _settingsStatus = string.Empty;
     public ObservableCollection<string> Logs { get; } = [];
 
-    public IReadOnlyList<string> FormatOptions { get; } = ["epub", "txt", "chapter_txt"];
+    public IReadOnlyList<string> FormatOptions { get; } = ["epub", "txt", "chapter_txt", "html_zip"];
     public IReadOnlyList<string> ConversionOptions { get; } = ["keep", "zh-hans", "zh-hant", "zh-tw"];
     public IReadOnlyList<string> EncodingOptions { get; } = ["utf-8", "utf-8-bom", "gb18030", "gbk", "big5"];
     public IReadOnlyList<string> ModeOptions { get; } = ["resume", "full", "failed_only", "range_ignore_history"];

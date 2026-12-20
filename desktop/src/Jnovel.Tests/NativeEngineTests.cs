@@ -44,7 +44,7 @@ public sealed class NativeEngineTests
         Assert.Equal("7123456789", parsed.BookId);
 
         var formats = await engine.GetFormatsAsync();
-        Assert.Equal(3, formats.Count);
+        Assert.Equal(4, formats.Count);
 
         var invalid = await engine.ValidateRuleJsonAsync("""{"id":"","name":"","url":"bad"}""");
         Assert.False(invalid.Valid);

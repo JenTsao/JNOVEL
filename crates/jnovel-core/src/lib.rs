@@ -5,16 +5,21 @@ pub mod encoding;
 pub mod error;
 pub mod http;
 pub mod input;
+pub mod json_extract;
+pub mod logging;
 pub mod models;
 pub mod pipeline;
 pub mod scheduler;
 pub mod security;
 pub mod traits;
+pub mod updates;
 
-pub use archive::{Aes128CbcDecryptor, ArchiveLimits, extract_and_decrypt_zip};
+pub use archive::{
+    Aes128CbcDecryptor, ArchiveLimits, extract_and_decrypt_zip, resolve_chapter_payload,
+};
 pub use cache::{
     BookCacheStore, CachedBookSnapshot, apply_range, list_cached_books, load_history, now_ms,
-    record_history,
+    record_history, update_title_tracking_previous,
 };
 pub use config::{
     ExportConfig, JnovelConfig, NetworkConfig, QimaoSourceConfig, SchedulerConfig, SourcesConfig,
@@ -24,6 +29,11 @@ pub use encoding::{decode_html_bytes, encode_text_bytes};
 pub use error::SourceError;
 pub use http::{HttpClient, HttpClientConfig, TextResponse};
 pub use input::{is_allowed_short_link_host, parse_smart_input};
+pub use json_extract::{
+    JsonMap, collect_maps, pick_cover, pick_i64, pick_string, pick_tags, pick_u64,
+    value_to_string_lossy,
+};
+pub use logging::RollingFileLogger;
 pub use models::{
     ArchiveFetchResult, BatchChapterReq, BookDetail, BookMetaRecord, BookRef, ChapterJournalEntry,
     ChapterPayload, ChapterRef, ChapterStatus, DownloadMode, DownloadRange, EngineConfig,
@@ -35,7 +45,8 @@ pub use scheduler::{EventThrottle, PauseController, TaskManager};
 pub use security::{
     is_private_or_reserved_ip, redact_sensitive, sanitize_zip_entry_path, validate_outbound_url,
 };
-pub use traits::{NovelSource, PassthroughDecryptor, PayloadDecryptor, RequestCtx};
+pub use traits::{CrawlHints, NovelSource, PassthroughDecryptor, PayloadDecryptor, RequestCtx};
+pub use updates::{UPDATE_CACHE_TTL_MS, UpdateCheckRow, scan_updates_cached};
 
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 

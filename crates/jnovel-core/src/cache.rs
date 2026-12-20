@@ -22,6 +22,18 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Records the previous book title in `meta.previous_titles` when a rename is detected.
+pub fn update_title_tracking_previous(meta: &mut BookMetaRecord, new_title: &str) {
+    let trimmed = new_title.trim();
+    if trimmed.is_empty() || meta.title == trimmed {
+        return;
+    }
+    if !meta.title.trim().is_empty() && !meta.previous_titles.contains(&meta.title) {
+        meta.previous_titles.push(meta.title.clone());
+    }
+    meta.title = trimmed.to_string();
+}
+
 fn sanitize_id_segment(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(64));
     for ch in raw.chars() {

@@ -184,6 +184,31 @@ where
     Ok(chapters)
 }
 
+/// Matches a chapter ID against extracted archive entries, tolerating zero-padded
+/// numeric stems and case differences.
+pub fn resolve_chapter_payload<'a>(
+    extracted: &'a HashMap<String, String>,
+    chapter_id: &str,
+) -> Option<&'a str> {
+    if let Some(v) = extracted.get(chapter_id) {
+        return Some(v.as_str());
+    }
+    let trimmed = chapter_id.trim_start_matches('0');
+    if !trimmed.is_empty()
+        && let Some(v) = extracted.get(trimmed)
+    {
+        return Some(v.as_str());
+    }
+    let lower = chapter_id.to_ascii_lowercase();
+    extracted
+        .iter()
+        .find(|(k, _)| {
+            let kl = k.to_ascii_lowercase();
+            kl == lower || (!trimmed.is_empty() && kl.trim_start_matches('0') == trimmed)
+        })
+        .map(|(_, v)| v.as_str())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -92,6 +92,68 @@ impl HttpClient {
         USER_AGENTS[idx % USER_AGENTS.len()]
     }
 
+    /// Deterministically picks a User-Agent from a seed (e.g. `book_id`) so all requests
+    /// for the same book present a consistent client fingerprint.
+    pub fn user_agent_for_seed(seed: &str) -> &'static str {
+        let mut hash: u64 = 14695981039346656037;
+        for b in seed.bytes() {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(1099511628211);
+        }
+        USER_AGENTS[(hash as usize) % USER_AGENTS.len()]
+    }
+
+    /// Resolves short links step-by-step with strict SSRF IP validation and host allowlisting
+    /// on every redirect hop (max 5 hops).
+    pub async fn resolve_short_link(&self, initial_url: &str) -> Result<String, SourceError> {
+        use crate::input::is_allowed_short_link_host;
+
+        let no_redirect = Client::builder()
+            .timeout(Duration::from_millis(
+                self.cfg.timeout_ms.clamp(2_000, 10_000),
+            ))
+            .redirect(reqwest::redirect::Policy::none())
+            .danger_accept_invalid_certs(self.cfg.ignore_ssl)
+            .build()
+            .map_err(|e| SourceError::Network(format!("failed to build redirect client: {e}")))?;
+
+        let mut current = initial_url.trim().to_string();
+        for _ in 0..5 {
+            if !self.cfg.allow_private_network && !is_allowed_short_link_host(&current) {
+                return Err(SourceError::SecurityViolation(format!(
+                    "short-link host not in allowlist: {current}"
+                )));
+            }
+            let validated = validate_outbound_url(&current, self.cfg.allow_private_network)?;
+            let resp = no_redirect
+                .get(validated.clone())
+                .header(USER_AGENT, Self::user_agent_for_seed(&current))
+                .send()
+                .await
+                .map_err(|e| SourceError::Network(e.to_string()))?;
+
+            if !resp.status().is_redirection() {
+                return Ok(current);
+            }
+            let Some(loc) = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+            else {
+                return Ok(current);
+            };
+            let next = validated
+                .join(loc)
+                .map_err(|e| SourceError::InvalidInput(format!("invalid redirect target: {e}")))?
+                .to_string();
+            if next == current {
+                return Ok(current);
+            }
+            current = next;
+        }
+        Ok(current)
+    }
+
     pub fn jitter_delay_ms(min_ms: u64, max_ms: u64, seed: u64) -> u64 {
         if max_ms <= min_ms {
             return min_ms;

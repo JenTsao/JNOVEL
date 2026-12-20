@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use jnovel_core::{
-    BatchChapterReq, BookDetail, BookRef, ChapterPayload, ChapterRef, HttpClient, HttpClientConfig,
-    NovelSource, RequestCtx, SearchHit, SearchOptions, SourceCapabilities, SourceError,
+    BatchChapterReq, BookDetail, BookRef, ChapterPayload, ChapterRef, CrawlHints, HttpClient,
+    HttpClientConfig, NovelSource, RequestCtx, SearchHit, SearchOptions, SourceCapabilities,
+    SourceError, collect_maps, pick_cover, pick_string, value_to_string_lossy,
 };
 use reqwest::Method;
 use scraper::{Html, Selector};
@@ -251,6 +252,18 @@ impl NovelSource for TomatoSource {
         }
     }
 
+    fn crawl_hints(&self) -> Option<CrawlHints> {
+        Some(CrawlHints {
+            concurrency: 2,
+            batch_size: 20,
+            min_interval_ms: 200,
+            max_interval_ms: 500,
+            deferred_retries: 2,
+            deferred_retry_delay_ms: 2_000,
+            ..CrawlHints::default()
+        })
+    }
+
     fn capabilities(&self) -> SourceCapabilities {
         SourceCapabilities {
             search: false,
@@ -296,22 +309,46 @@ impl NovelSource for TomatoSource {
 
         let title = embedded
             .iter()
-            .find_map(|v| Self::find_str_by_keys(v, &["bookName", "book_name", "name"]))
+            .flat_map(collect_maps)
+            .find_map(|m| pick_string(m, &["bookName", "book_name", "name"]))
+            .or_else(|| {
+                embedded
+                    .iter()
+                    .find_map(|v| Self::find_str_by_keys(v, &["bookName", "book_name", "name"]))
+            })
             .or_else(|| select_text(&doc, "div.info-name h1, h1"))
             .unwrap_or_else(|| format!("Book {}", book_ref.book_id));
         let author = embedded
             .iter()
-            .find_map(|v| Self::find_str_by_keys(v, &["authorName", "author", "author_name"]))
+            .flat_map(collect_maps)
+            .find_map(|m| pick_string(m, &["authorName", "author", "author_name"]))
+            .or_else(|| {
+                embedded.iter().find_map(|v| {
+                    Self::find_str_by_keys(v, &["authorName", "author", "author_name"])
+                })
+            })
             .or_else(|| select_text(&doc, "div.author-name span"))
             .unwrap_or_default();
         let intro = embedded
             .iter()
-            .find_map(|v| Self::find_str_by_keys(v, &["abstract", "description", "intro"]))
+            .flat_map(collect_maps)
+            .find_map(|m| pick_string(m, &["abstract", "description", "intro"]))
+            .or_else(|| {
+                embedded
+                    .iter()
+                    .find_map(|v| Self::find_str_by_keys(v, &["abstract", "description", "intro"]))
+            })
             .or_else(|| select_text(&doc, "div.page-abstract-content p"))
             .unwrap_or_default();
-        let cover_url = embedded.iter().find_map(|v| {
-            Self::find_str_by_keys(v, &["thumbUri", "thumbUrl", "image", "cover_url"])
-        });
+        let cover_url = embedded
+            .iter()
+            .flat_map(collect_maps)
+            .find_map(pick_cover)
+            .or_else(|| {
+                embedded.iter().find_map(|v| {
+                    Self::find_str_by_keys(v, &["thumbUri", "thumbUrl", "image", "cover_url"])
+                })
+            });
 
         Ok(BookDetail {
             source_id: self.id().to_string(),
@@ -338,9 +375,24 @@ impl NovelSource for TomatoSource {
             "{}/api/reader/directory/detail?bookId={}",
             self.web_base_url, book_ref.book_id
         );
-        let resp = client
+        let resp = match client
             .fetch_text(Method::GET, &url, None, &[], None, None, &[], None)
-            .await?;
+            .await
+        {
+            Ok(r) => r,
+            Err(SourceError::Network(msg)) if msg.contains("HTTP 403") => {
+                // Warm up cookies by visiting the book page once, then retry directory API.
+                let page_url = format!("{}/page/{}", self.web_base_url, book_ref.book_id);
+                let _ = client
+                    .fetch_text(Method::GET, &page_url, None, &[], None, None, &[], None)
+                    .await;
+                self.throttle_directory().await;
+                client
+                    .fetch_text(Method::GET, &url, None, &[], None, None, &[], None)
+                    .await?
+            }
+            Err(e) => return Err(e),
+        };
         let val: Value = serde_json::from_str(&resp.body)
             .map_err(|e| SourceError::Serialization(format!("invalid directory JSON: {e}")))?;
         let chapters = Self::parse_toc_from_json(&val);
@@ -444,7 +496,7 @@ fn parse_batch_payloads(json: &Value) -> Vec<ChapterPayload> {
             let id = entry
                 .get("item_id")
                 .or_else(|| entry.get("itemId"))
-                .and_then(Value::as_str)
+                .and_then(value_to_string_lossy)
                 .unwrap_or_default();
             let content = entry
                 .get("content")

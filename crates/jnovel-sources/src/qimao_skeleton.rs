@@ -5,7 +5,8 @@ use async_trait::async_trait;
 use jnovel_core::{
     Aes128CbcDecryptor, ArchiveFetchResult, ArchiveLimits, BookDetail, BookRef, ChapterRef,
     HttpClient, HttpClientConfig, NovelSource, QimaoSourceConfig, RequestCtx, SearchHit,
-    SearchOptions, SourceCapabilities, SourceError, extract_and_decrypt_zip,
+    SearchOptions, SourceCapabilities, SourceError, extract_and_decrypt_zip, pick_cover,
+    pick_string, pick_u64,
 };
 use reqwest::Method;
 use serde_json::Value;
@@ -194,19 +195,11 @@ impl NovelSource for QimaoSkeletonSource {
             .and_then(Value::as_array)
         {
             for item in arr {
-                let id = item
-                    .get("id")
-                    .and_then(|v| {
-                        v.as_str()
-                            .map(ToString::to_string)
-                            .or_else(|| v.as_u64().map(|n| n.to_string()))
-                    })
-                    .unwrap_or_default();
-                let title = item
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
+                let Some(map) = item.as_object() else {
+                    continue;
+                };
+                let id = pick_string(map, &["id", "book_id"]).unwrap_or_default();
+                let title = strip_highlight_tags(&pick_string(map, &["title"]).unwrap_or_default());
                 if id.is_empty() || title.is_empty() {
                     continue;
                 }
@@ -214,19 +207,14 @@ impl NovelSource for QimaoSkeletonSource {
                     source_id: self.id().to_string(),
                     book_id: id,
                     title,
-                    author: item
-                        .get("author")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
+                    author: strip_highlight_tags(
+                        &pick_string(map, &["author"]).unwrap_or_default(),
+                    ),
                     category: None,
                     latest_chapter: None,
                     status: None,
-                    word_count: None,
-                    cover_url: item
-                        .get("image_link")
-                        .and_then(Value::as_str)
-                        .map(ToString::to_string),
+                    word_count: pick_string(map, &["words_num", "word_count"]),
+                    cover_url: pick_cover(map),
                     url: None,
                     score: 0.0,
                 });
@@ -299,38 +287,44 @@ impl NovelSource for QimaoSkeletonSource {
             .await?;
         let val: Value = serde_json::from_str(&resp.body)
             .map_err(|e| SourceError::Serialization(e.to_string()))?;
-        let mut out = Vec::new();
+        let mut sortable: Vec<(u64, usize, ChapterRef)> = Vec::new();
         if let Some(arr) = val
             .pointer("/data/chapter_lists")
             .or_else(|| val.get("chapters"))
             .and_then(Value::as_array)
         {
             for (idx, item) in arr.iter().enumerate() {
-                let id = item
-                    .get("id")
-                    .and_then(|v| {
-                        v.as_str()
-                            .map(ToString::to_string)
-                            .or_else(|| v.as_u64().map(|n| n.to_string()))
-                    })
-                    .unwrap_or_default();
-                let title = item
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
+                let Some(map) = item.as_object() else {
+                    continue;
+                };
+                let id = pick_string(map, &["id", "chapter_id"]).unwrap_or_default();
+                let title = pick_string(map, &["title"]).unwrap_or_default();
                 if id.is_empty() || title.is_empty() {
                     continue;
                 }
-                out.push(ChapterRef {
-                    id,
-                    index: idx,
-                    title,
-                    volume: None,
-                    url: None,
-                });
+                let sort_order = pick_u64(map, &["chapter_sort", "sort"]).unwrap_or(idx as u64);
+                sortable.push((
+                    sort_order,
+                    idx,
+                    ChapterRef {
+                        id,
+                        index: idx,
+                        title,
+                        volume: None,
+                        url: None,
+                    },
+                ));
             }
         }
+        sortable.sort_by_key(|(sort_order, idx, _)| (*sort_order, *idx));
+        let out: Vec<ChapterRef> = sortable
+            .into_iter()
+            .enumerate()
+            .map(|(i, (_, _, mut ch))| {
+                ch.index = i;
+                ch
+            })
+            .collect();
         Ok(out)
     }
 
@@ -367,4 +361,10 @@ impl NovelSource for QimaoSkeletonSource {
             encrypted: true,
         })
     }
+}
+
+fn strip_highlight_tags(s: &str) -> String {
+    static RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"<[^>]+>").unwrap());
+    RE.replace_all(s, "").trim().to_string()
 }

@@ -15,6 +15,7 @@ regex.workspace = true
 scraper.workspace = true
 serde.workspace = true
 sha1.workspace = true
+url.workspace = true
 uuid.workspace = true
 zhconv.workspace = true
 zip.workspace = true

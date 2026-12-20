@@ -520,11 +520,23 @@ public sealed record LibraryUpdateItemDto
     [JsonPropertyName("cached_ok")]
     public int CachedOk { get; init; }
 
+    [JsonPropertyName("cached_failed")]
+    public int CachedFailed { get; init; }
+
+    [JsonPropertyName("local_known_total")]
+    public int LocalKnownTotal { get; init; }
+
     [JsonPropertyName("remote_total")]
     public int RemoteTotal { get; init; }
 
+    [JsonPropertyName("new_count")]
+    public int NewCount { get; init; }
+
     [JsonPropertyName("has_update")]
     public bool HasUpdate { get; init; }
+
+    [JsonPropertyName("from_cache")]
+    public bool FromCache { get; init; }
 
     [JsonPropertyName("error")]
     public string? Error { get; init; }

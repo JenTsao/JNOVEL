@@ -5,8 +5,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use jnovel_core::{
-    BatchChapterReq, BookDetail, BookRef, ChapterPayload, ChapterRef, HttpClient, HttpClientConfig,
-    NovelSource, RequestCtx, SearchHit, SearchOptions, SourceCapabilities, SourceError,
+    BatchChapterReq, BookDetail, BookRef, ChapterPayload, ChapterRef, CrawlHints, HttpClient,
+    HttpClientConfig, NovelSource, RequestCtx, SearchHit, SearchOptions, SourceCapabilities,
+    SourceError,
 };
 use reqwest::Method;
 use scraper::{Html, Selector};
@@ -150,6 +151,26 @@ impl NovelSource for RuleSource {
         &self.rule.url
     }
 
+    fn crawl_hints(&self) -> Option<CrawlHints> {
+        Some(CrawlHints {
+            concurrency: self.rule.crawl.concurrency.clamp(1, 32),
+            batch_size: 1,
+            min_interval_ms: self.rule.crawl.min_interval_ms,
+            max_interval_ms: self.rule.crawl.max_interval_ms,
+            deferred_retries: 1,
+            deferred_retry_delay_ms: self.rule.crawl.retry_min_interval_ms,
+            filter_text_regex: if self.rule.chapter.filter_text.trim().is_empty() {
+                None
+            } else {
+                Some(self.rule.chapter.filter_text.clone())
+            },
+            filter_tags_css: self.rule.filter_tag_list(),
+            paragraph_tag_closed: self.rule.chapter.paragraph_tag_closed,
+            paragraph_tag: self.rule.chapter.paragraph_tag.clone(),
+            source_language: Some(self.rule.normalized_language()),
+        })
+    }
+
     fn capabilities(&self) -> SourceCapabilities {
         SourceCapabilities {
             search: !self.rule.search.disabled && !self.rule.search.url.trim().is_empty(),
@@ -257,12 +278,14 @@ impl NovelSource for RuleSource {
             let mut found_on_page = 0usize;
             if let Some(sel) = row_selector {
                 for row in parse_doc.select(&sel) {
-                    let title = extract_from_element(
-                        row,
-                        &self.rule.search.book_name,
-                        Some(&resp.final_url),
-                    )
-                    .unwrap_or_default();
+                    let title = strip_inline_html(
+                        &extract_from_element(
+                            row,
+                            &self.rule.search.book_name,
+                            Some(&resp.final_url),
+                        )
+                        .unwrap_or_default(),
+                    );
                     if title.is_empty() {
                         continue;
                     }
@@ -281,8 +304,14 @@ impl NovelSource for RuleSource {
                     let author = if self.rule.search.author.is_empty() {
                         String::new()
                     } else {
-                        extract_from_element(row, &self.rule.search.author, Some(&resp.final_url))
-                            .unwrap_or_default()
+                        strip_inline_html(
+                            &extract_from_element(
+                                row,
+                                &self.rule.search.author,
+                                Some(&resp.final_url),
+                            )
+                            .unwrap_or_default(),
+                        )
                     };
                     let opt = |expr: &str| -> Option<String> {
                         if expr.trim().is_empty() {
@@ -483,10 +512,13 @@ impl NovelSource for RuleSource {
             };
 
             for anchor in parse_doc.select(&item_sel) {
-                let title = anchor.text().collect::<String>().trim().to_string();
+                let title = strip_inline_html(&anchor.text().collect::<String>());
                 let href = anchor.value().attr("href").unwrap_or_default();
                 let abs = resolve_abs_url(Some(&resp.final_url), href);
-                if title.is_empty() || abs.is_empty() || !seen_urls.insert(abs.clone()) {
+                if title.is_empty() || abs.is_empty() {
+                    continue;
+                }
+                if !seen_urls.insert(abs.clone()) {
                     continue;
                 }
                 chapters.push(ChapterRef {
@@ -527,9 +559,11 @@ impl NovelSource for RuleSource {
 
         if self.rule.toc.is_desc {
             chapters.reverse();
-            for (i, ch) in chapters.iter_mut().enumerate() {
-                ch.index = i;
-            }
+        }
+        // Drop duplicate leading preview-block titles when the same title appears later in the real TOC.
+        dedup_leading_preview_toc(&mut chapters);
+        for (i, ch) in chapters.iter_mut().enumerate() {
+            ch.index = i;
         }
 
         Ok(chapters)
@@ -617,8 +651,17 @@ impl NovelSource for RuleSource {
                 }
                 if candidate_next.is_empty() && !self.rule.chapter.next_page.trim().is_empty() {
                     let expr = ensure_href_hint(&self.rule.chapter.next_page);
-                    candidate_next =
+                    let maybe_href =
                         extract_from_doc(&doc, &expr, Some(&resp.final_url)).unwrap_or_default();
+                    let label = extract_from_doc(
+                        &doc,
+                        &parse_expr(&self.rule.chapter.next_page).selector,
+                        Some(&resp.final_url),
+                    )
+                    .unwrap_or_default();
+                    if !maybe_href.is_empty() && !is_likely_next_chapter_link(&label, &maybe_href) {
+                        candidate_next = maybe_href;
+                    }
                 }
 
                 if !candidate_next.is_empty() {
@@ -712,4 +755,48 @@ fn non_empty(s: String) -> Option<String> {
     } else {
         Some(t.to_string())
     }
+}
+
+fn strip_inline_html(s: &str) -> String {
+    static RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"<[^>]+>").unwrap());
+    RE.replace_all(s, "").trim().to_string()
+}
+
+/// Filters out duplicate "latest chapters" preview blocks commonly placed at the top of Chinese web-novel TOCs.
+fn dedup_leading_preview_toc(chapters: &mut Vec<ChapterRef>) {
+    if chapters.len() <= 20 {
+        return;
+    }
+    let later_titles: HashSet<String> = chapters[20..]
+        .iter()
+        .map(|c| c.title.trim().to_string())
+        .collect();
+    let preview_window = chapters[..20.min(chapters.len())].to_vec();
+    let mut drop_indices = HashSet::new();
+    for (idx, ch) in preview_window.iter().enumerate() {
+        if later_titles.contains(ch.title.trim()) {
+            drop_indices.insert(idx);
+        }
+    }
+    if drop_indices.len() >= 2 {
+        let mut kept = Vec::with_capacity(chapters.len() - drop_indices.len());
+        for (idx, ch) in chapters.drain(..).enumerate() {
+            if !drop_indices.contains(&idx) {
+                kept.push(ch);
+            }
+        }
+        *chapters = kept;
+    }
+}
+
+/// Heuristic preventing chapter pagination selectors from accidentally jumping to the next chapter.
+fn is_likely_next_chapter_link(link_text: &str, href: &str) -> bool {
+    static RE_SUBPAGE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[-_]\d+\.html?($|\?)").unwrap());
+    if RE_SUBPAGE.is_match(href) {
+        return false;
+    }
+    let t = link_text.trim();
+    t.contains("下一章") || t.contains("下一篇") || t.contains("没有了") || t.contains("书末页")
 }

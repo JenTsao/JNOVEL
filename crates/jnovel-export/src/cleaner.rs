@@ -1,18 +1,30 @@
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use html_escape::decode_html_entities;
 use regex::Regex;
 use scraper::{Html, Node, Selector};
+use url::Url;
 
 static RE_NUMERIC_PREFIX_TITLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\d{1,5})\s*[.、:：\-]\s*(.+)$").unwrap());
 static RE_MULTI_SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t\u{00A0}]+").unwrap());
+static RE_INLINE_HIDDEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?:px|em|rem|%)?(?:\s|;|$))")
+        .unwrap()
+});
+static RE_STYLE_HIDDEN_CLASS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)\.([a-zA-Z_][a-zA-Z0-9_\-]*)\s*\{[^}]*display\s*:\s*none[^}]*\}").unwrap()
+});
+static RE_HTML_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap());
 
 #[derive(Debug, Clone)]
 pub struct CleanOptions {
     pub filter_text_regex: Option<String>,
     pub filter_tags_css: Vec<String>,
     pub normalize_title: bool,
+    pub paragraph_tag_closed: bool,
+    pub paragraph_tag: String,
 }
 
 impl Default for CleanOptions {
@@ -25,8 +37,55 @@ impl Default for CleanOptions {
                 "noscript".to_string(),
             ],
             normalize_title: true,
+            paragraph_tag_closed: true,
+            paragraph_tag: "<br>+".to_string(),
         }
     }
+}
+
+/// Removes HTML tags from highlighted search snippets (e.g. `<em>关键词</em>`).
+pub fn strip_html_tags(input: &str) -> String {
+    let stripped = RE_HTML_TAG.replace_all(input, "");
+    clean_invisible_and_pua(&bounded_decode_entities(&stripped))
+        .trim()
+        .to_string()
+}
+
+/// Extracts resolved `http(s)` image URLs from chapter HTML (`img[src]` / `data-src` / `data-original`).
+pub fn extract_image_urls(raw_html: &str, base_url: Option<&str>) -> Vec<String> {
+    let fragment = Html::parse_fragment(raw_html);
+    let Ok(sel) = Selector::parse("img") else {
+        return Vec::new();
+    };
+    let parsed_base = base_url.and_then(|b| Url::parse(b).ok());
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+
+    for img in fragment.select(&sel) {
+        let candidate = img
+            .value()
+            .attr("src")
+            .or_else(|| img.value().attr("data-src"))
+            .or_else(|| img.value().attr("data-original"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with("data:"));
+        let Some(src) = candidate else {
+            continue;
+        };
+        let resolved = if src.starts_with("http://") || src.starts_with("https://") {
+            src.to_string()
+        } else if let Some(base) = parsed_base.as_ref()
+            && let Ok(joined) = base.join(src)
+        {
+            joined.to_string()
+        } else {
+            continue;
+        };
+        if seen.insert(resolved.clone()) {
+            out.push(resolved);
+        }
+    }
+    out
 }
 
 /// Removes invisible control characters, zero-width formatters, and Private Use Area glyphs
@@ -78,17 +137,47 @@ pub fn normalize_chapter_title(raw: &str) -> String {
     trimmed.to_string()
 }
 
-fn should_skip_element(el: scraper::ElementRef<'_>, skip_selectors: &[Selector]) -> bool {
-    skip_selectors.iter().any(|sel| sel.matches(&el))
+fn collect_hidden_classes(raw_html: &str) -> HashSet<String> {
+    let mut classes = HashSet::new();
+    for cap in RE_STYLE_HIDDEN_CLASS.captures_iter(raw_html) {
+        classes.insert(cap[1].to_string());
+    }
+    classes
+}
+
+fn is_hidden_element(el: scraper::ElementRef<'_>, hidden_classes: &HashSet<String>) -> bool {
+    if let Some(style) = el.value().attr("style")
+        && RE_INLINE_HIDDEN.is_match(style)
+    {
+        return true;
+    }
+    if !hidden_classes.is_empty()
+        && let Some(class_attr) = el.value().attr("class")
+        && class_attr
+            .split_whitespace()
+            .any(|cls| hidden_classes.contains(cls))
+    {
+        return true;
+    }
+    false
+}
+
+fn should_skip_element(
+    el: scraper::ElementRef<'_>,
+    skip_selectors: &[Selector],
+    hidden_classes: &HashSet<String>,
+) -> bool {
+    is_hidden_element(el, hidden_classes) || skip_selectors.iter().any(|sel| sel.matches(&el))
 }
 
 fn walk_element(
     el: scraper::ElementRef<'_>,
     skip_selectors: &[Selector],
+    hidden_classes: &HashSet<String>,
     buf: &mut String,
     lines: &mut Vec<String>,
 ) {
-    if should_skip_element(el, skip_selectors) {
+    if should_skip_element(el, skip_selectors, hidden_classes) {
         return;
     }
     let tag = el.value().name();
@@ -108,7 +197,7 @@ fn walk_element(
             Node::Text(text) => buf.push_str(&text.text),
             Node::Element(_) => {
                 if let Some(child_el) = scraper::ElementRef::wrap(child) {
-                    walk_element(child_el, skip_selectors, buf, lines);
+                    walk_element(child_el, skip_selectors, hidden_classes, buf, lines);
                 }
             }
             _ => {}
@@ -134,7 +223,7 @@ fn flush_line(buf: &mut String, lines: &mut Vec<String>) {
 
 /// Cleans raw chapter HTML (or plain text) into normalized paragraph strings.
 /// Legal characters like `<`, `>`, `&` decoded from entities are preserved in plain text
-/// so downstream writers (`quick-xml` for EPUB, direct write for TXT) escape exactly once.
+/// so downstream writers (`quick-xml` for EPUB/HTML, direct write for TXT) escape exactly once.
 pub fn clean_chapter_to_paragraphs(
     raw_html: &str,
     chapter_title: &str,
@@ -152,12 +241,23 @@ pub fn clean_chapter_to_paragraphs(
         }
     }
 
-    let fragment = Html::parse_fragment(raw_html);
+    let hidden_classes = collect_hidden_classes(raw_html);
+    let normalized_source = if !opts.paragraph_tag_closed && !opts.paragraph_tag.trim().is_empty() {
+        match Regex::new(&format!("(?i){}", opts.paragraph_tag.trim())) {
+            Ok(split_re) => split_re.replace_all(raw_html, "\n").into_owned(),
+            Err(_) => raw_html.to_string(),
+        }
+    } else {
+        raw_html.to_string()
+    };
+
+    let fragment = Html::parse_fragment(&normalized_source);
     let mut buf = String::new();
     let mut raw_lines = Vec::new();
     walk_element(
         fragment.root_element(),
         &skip_selectors,
+        &hidden_classes,
         &mut buf,
         &mut raw_lines,
     );
@@ -185,7 +285,6 @@ pub fn clean_chapter_to_paragraphs(
         if trimmed.is_empty() {
             continue;
         }
-        // Drop duplicate leading chapter title lines.
         if idx == 0 && !norm_title.is_empty() {
             let norm_line = trimmed.replace([' ', '\u{3000}', '\t'], "");
             if norm_line == norm_title {
@@ -202,12 +301,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preserves_entities_strips_pua_and_ads_and_dedups_title() {
+    fn preserves_entities_strips_pua_hidden_decoys_ads_and_dedups_title() {
         let html = r#"
+          <style>.decoy { display: none; }</style>
           <div class="body">
             <p>第一章 启程</p>
             <script>alert('bad')</script>
             <div class="ads">点此领红包</div>
+            <p style="display:none">防盗假段落</p>
+            <span class="decoy">样式表隐藏假词</span>
             <p>A &amp; B &lt;C&gt;&#x200B;&#xE001; 正文内容。请勿开启浏览器阅读模式</p>
             <p>第二段<br>第三段</p>
           </div>
@@ -216,12 +318,35 @@ mod tests {
             filter_text_regex: Some("请勿开启浏览器阅读模式".to_string()),
             filter_tags_css: vec!["div.ads".to_string()],
             normalize_title: true,
+            paragraph_tag_closed: true,
+            paragraph_tag: "<br>+".to_string(),
         };
         let paras = clean_chapter_to_paragraphs(html, "第一章 启程", &opts);
         assert_eq!(paras.len(), 3);
         assert_eq!(paras[0], "A & B <C> 正文内容。");
         assert_eq!(paras[1], "第二段");
         assert_eq!(paras[2], "第三段");
+    }
+
+    #[test]
+    fn splits_unclosed_paragraph_tags_and_extracts_images() {
+        let html = r#"第一段<br><br>第二段<img data-src="/imgs/1.png"><img src="https://cdn.example.com/2.jpg">"#;
+        let opts = CleanOptions {
+            paragraph_tag_closed: false,
+            paragraph_tag: "<br>+".to_string(),
+            ..CleanOptions::default()
+        };
+        let paras = clean_chapter_to_paragraphs(html, "", &opts);
+        assert_eq!(paras, vec!["第一段", "第二段"]);
+        let imgs = extract_image_urls(html, Some("https://site.example.com/ch/1"));
+        assert_eq!(
+            imgs,
+            vec![
+                "https://site.example.com/imgs/1.png",
+                "https://cdn.example.com/2.jpg"
+            ]
+        );
+        assert_eq!(strip_html_tags("<em>诡秘</em>之主"), "诡秘之主");
     }
 
     #[test]

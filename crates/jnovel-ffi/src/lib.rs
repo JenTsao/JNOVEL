@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Once, RwLock};
 use std::time::Duration;
 
-use jnovel_core::{EngineEvent, TaskManager};
+use jnovel_core::{EngineEvent, RollingFileLogger, TaskManager};
 use jnovel_sources::build_sources_from_config;
 use tokio::runtime::Builder as RuntimeBuilder;
 
@@ -121,11 +121,13 @@ pub unsafe extern "C" fn jnovel_engine_create(
         );
         let (sources, rule_warnings) = build_sources_from_config(&config);
 
+        let file_logger = RollingFileLogger::open(std::path::Path::new(&config.data_dir)).ok();
         let state = EngineState {
             config: RwLock::new(config),
             sources: RwLock::new(sources),
             rule_warnings: RwLock::new(rule_warnings),
             logs: RwLock::new(VecDeque::new()),
+            file_logger,
             tasks,
             runtime,
         };
@@ -305,7 +307,7 @@ mod tests {
 
         let formats = invoke(engine, json!({ "cmd": "formats_list" }));
         assert_eq!(formats["ok"], true);
-        assert_eq!(formats["data"]["formats"].as_array().unwrap().len(), 3);
+        assert_eq!(formats["data"]["formats"].as_array().unwrap().len(), 4);
 
         let parsed = invoke(
             engine,

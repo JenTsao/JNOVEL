@@ -13,6 +13,41 @@ pub struct RequestCtx {
     pub allow_private_network: bool,
 }
 
+/// Optional per-source crawling and content-cleaning hints surfaced to the
+/// download pipeline and export cleaner so rule-specific settings take effect.
+#[derive(Debug, Clone)]
+pub struct CrawlHints {
+    pub concurrency: usize,
+    pub batch_size: usize,
+    pub min_interval_ms: u64,
+    pub max_interval_ms: u64,
+    pub deferred_retries: u32,
+    pub deferred_retry_delay_ms: u64,
+    pub filter_text_regex: Option<String>,
+    pub filter_tags_css: Vec<String>,
+    pub paragraph_tag_closed: bool,
+    pub paragraph_tag: String,
+    pub source_language: Option<String>,
+}
+
+impl Default for CrawlHints {
+    fn default() -> Self {
+        Self {
+            concurrency: 2,
+            batch_size: 1,
+            min_interval_ms: 200,
+            max_interval_ms: 500,
+            deferred_retries: 1,
+            deferred_retry_delay_ms: 1_500,
+            filter_text_regex: None,
+            filter_tags_css: Vec::new(),
+            paragraph_tag_closed: true,
+            paragraph_tag: "<br>+".to_string(),
+            source_language: None,
+        }
+    }
+}
+
 /// Unified novel source abstraction supporting both per-chapter fetching
 /// (Tomato / rule-based websites) and bulk cache-ZIP pipelines.
 #[async_trait]
@@ -24,6 +59,9 @@ pub trait NovelSource: Send + Sync {
     fn configured(&self) -> bool;
     fn note(&self) -> &str {
         ""
+    }
+    fn crawl_hints(&self) -> Option<CrawlHints> {
+        None
     }
     fn capabilities(&self) -> SourceCapabilities;
     fn matches_url(&self, url: &str) -> bool;

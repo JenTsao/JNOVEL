@@ -1,6 +1,7 @@
 pub mod cleaner;
 pub mod epub;
 pub mod fs_name;
+pub mod html_zip;
 pub mod images;
 pub mod txt;
 pub mod zhconv_ext;
@@ -12,10 +13,11 @@ use serde::{Deserialize, Serialize};
 
 pub use cleaner::{
     CleanOptions, bounded_decode_entities, clean_chapter_to_paragraphs, clean_invisible_and_pua,
-    normalize_chapter_title,
+    extract_image_urls, normalize_chapter_title, strip_html_tags,
 };
 pub use epub::export_epub3;
 pub use fs_name::{archive_existing_output, safe_fs_name, write_bytes_atomic};
+pub use html_zip::export_html_zip;
 pub use images::{DetectedImageFormat, ImageAsset, prepare_image_asset, sniff_image_format};
 pub use txt::{export_chapter_txt, export_single_txt};
 pub use zhconv_ext::{convert_chinese, parse_conversion_mode};
@@ -26,6 +28,7 @@ pub enum ExportFormat {
     Txt,
     ChapterTxt,
     Epub,
+    HtmlZip,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +104,7 @@ pub fn export_book(
         ExportFormat::Txt => export_single_txt(book, chapters, opts, output_dir),
         ExportFormat::ChapterTxt => export_chapter_txt(book, chapters, opts, output_dir),
         ExportFormat::Epub => export_epub3(book, chapters, opts, output_dir),
+        ExportFormat::HtmlZip => export_html_zip(book, chapters, opts, output_dir),
     }
 }
 
@@ -124,6 +128,12 @@ pub fn supported_formats() -> Vec<ExportFormatInfo> {
             extension: "dir".to_string(),
             description: "每章独立文本文件 + 书籍信息文件".to_string(),
         },
+        ExportFormatInfo {
+            id: ExportFormat::HtmlZip,
+            label: "离线 HTML 阅读包".to_string(),
+            extension: "_html.zip".to_string(),
+            description: "零外链 CDN、支持浅/深主题切换与方向键翻章".to_string(),
+        },
     ]
 }
 
@@ -132,10 +142,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lists_three_phase_one_formats() {
+    fn lists_four_export_formats() {
         let formats = supported_formats();
-        assert_eq!(formats.len(), 3);
+        assert_eq!(formats.len(), 4);
         assert_eq!(formats[0].id, ExportFormat::Epub);
+        assert_eq!(formats[3].id, ExportFormat::HtmlZip);
     }
 
     #[test]

@@ -206,6 +206,8 @@ async fn rule_engine_handles_search_og_fallback_boa_js_base64_and_cycle_guard() 
             batch_size: 1,
             min_interval_ms: 0,
             max_interval_ms: 0,
+            deferred_retries: 0,
+            deferred_retry_delay_ms: 0,
             mode: DownloadMode::Resume,
         },
         &tokio_util::sync::CancellationToken::new(),

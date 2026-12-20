@@ -1,3 +1,4 @@
+pub mod batch;
 pub mod extractor;
 pub mod js_sandbox;
 pub mod qimao_skeleton;
@@ -9,6 +10,10 @@ pub mod tomato;
 use std::sync::Arc;
 
 use jnovel_core::{JnovelConfig, NovelSource};
+
+pub use batch::{
+    BatchBookQuery, BatchMatchItem, BatchSearchReport, batch_search_books, parse_batch_queries,
+};
 
 pub use js_sandbox::run_js_transform;
 pub use qimao_skeleton::QimaoSkeletonSource;
