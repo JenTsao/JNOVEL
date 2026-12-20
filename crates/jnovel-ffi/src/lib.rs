@@ -234,6 +234,7 @@ impl JnovelEngine {
                 sink.emit(&EngineEvent::TaskCompleted {
                     task_id: task_id_for_task.clone(),
                     summary: format!("Rust Tokio 异步任务完成（共 {steps} 步）"),
+                    output_path: None,
                 });
             }
 

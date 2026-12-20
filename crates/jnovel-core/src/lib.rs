@@ -1,11 +1,39 @@
+pub mod archive;
+pub mod cache;
+pub mod config;
+pub mod encoding;
 pub mod error;
+pub mod http;
+pub mod input;
 pub mod models;
+pub mod pipeline;
+pub mod scheduler;
+pub mod security;
 pub mod traits;
 
+pub use archive::{Aes128CbcDecryptor, ArchiveLimits, extract_and_decrypt_zip};
+pub use cache::{
+    BookCacheStore, CachedBookSnapshot, apply_range, list_cached_books, load_history, now_ms,
+    record_history,
+};
+pub use config::{
+    ExportConfig, JnovelConfig, NetworkConfig, QimaoSourceConfig, SchedulerConfig, SourcesConfig,
+    TomatoSourceConfig, load_config_with_recovery, save_config_atomic,
+};
+pub use encoding::{decode_html_bytes, encode_text_bytes};
 pub use error::SourceError;
+pub use http::{HttpClient, HttpClientConfig, TextResponse};
+pub use input::{is_allowed_short_link_host, parse_smart_input};
 pub use models::{
-    ArchiveFetchResult, BatchChapterReq, BookDetail, BookRef, ChapterPayload, ChapterRef,
-    EngineConfig, EngineEvent, SearchHit, SearchOptions, SourceCapabilities, SourceInfo,
+    ArchiveFetchResult, BatchChapterReq, BookDetail, BookMetaRecord, BookRef, ChapterJournalEntry,
+    ChapterPayload, ChapterRef, ChapterStatus, DownloadMode, DownloadRange, EngineConfig,
+    EngineEvent, HistoryEntry, LibraryBookSummary, ParsedInput, SearchHit, SearchOptions,
+    SourceCapabilities, SourceInfo, TaskSnapshot, TaskState,
+};
+pub use pipeline::{PipelineConfig, PipelineReport, run_per_chapter_pipeline};
+pub use scheduler::{EventThrottle, PauseController, TaskManager};
+pub use security::{
+    is_private_or_reserved_ip, redact_sensitive, sanitize_zip_entry_path, validate_outbound_url,
 };
 pub use traits::{NovelSource, PassthroughDecryptor, PayloadDecryptor, RequestCtx};
 

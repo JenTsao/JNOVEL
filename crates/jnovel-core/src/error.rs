@@ -17,6 +17,30 @@ pub enum SourceError {
     #[error("network error: {0}")]
     Network(String),
 
+    #[error("rate limited: {0}")]
+    RateLimited(String),
+
+    #[error("security policy rejected operation: {0}")]
+    SecurityViolation(String),
+
+    #[error("archive error: {0}")]
+    Archive(String),
+
+    #[error("decrypt error: {0}")]
+    Decrypt(String),
+
+    #[error("config error: {0}")]
+    Config(String),
+
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("serialization error: {0}")]
+    Serialization(String),
+
+    #[error("task cancelled")]
+    Cancelled,
+
     #[error("internal error: {0}")]
     Internal(String),
 }

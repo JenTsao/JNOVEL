@@ -99,6 +99,147 @@ pub struct ArchiveFetchResult {
     pub encrypted: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadMode {
+    #[default]
+    Resume,
+    Full,
+    FailedOnly,
+    RangeIgnoreHistory,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DownloadRange {
+    #[default]
+    All,
+    Range {
+        start: usize,
+        end: usize,
+    },
+    Latest {
+        count: usize,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BookMetaRecord {
+    pub source_id: String,
+    pub book_id: String,
+    pub title: String,
+    pub author: String,
+    pub intro: String,
+    pub cover_url: Option<String>,
+    pub status: Option<String>,
+    pub latest_chapter: Option<String>,
+    pub total_chapters: usize,
+    pub last_exported_path: Option<String>,
+    pub last_export_format: Option<String>,
+    pub ignore_updates: bool,
+    pub updated_at_ms: u64,
+    #[serde(default)]
+    pub previous_titles: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChapterStatus {
+    Ok,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChapterJournalEntry {
+    pub chapter_id: String,
+    pub index: usize,
+    pub title: String,
+    pub volume: Option<String>,
+    pub status: ChapterStatus,
+    pub content_xhtml: Option<String>,
+    pub error: Option<String>,
+    pub timestamp_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub timestamp_ms: u64,
+    pub source_id: String,
+    pub book_id: String,
+    pub title: String,
+    pub author: String,
+    pub format: String,
+    pub output_path: String,
+    pub chapters_ok: usize,
+    pub chapters_failed: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LibraryBookSummary {
+    pub source_id: String,
+    pub book_id: String,
+    pub title: String,
+    pub author: String,
+    pub cached_ok: usize,
+    pub cached_failed: usize,
+    pub total_chapters: usize,
+    pub latest_chapter: Option<String>,
+    pub last_exported_path: Option<String>,
+    pub last_export_format: Option<String>,
+    pub ignore_updates: bool,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ParsedInput {
+    BookUrl {
+        source_id: String,
+        book_id: String,
+        normalized_url: String,
+    },
+    ShortLink {
+        source_id: String,
+        url: String,
+    },
+    NumericId {
+        id: String,
+        candidate_sources: Vec<String>,
+    },
+    Keyword {
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    Queued,
+    Running,
+    Paused,
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskSnapshot {
+    pub task_id: String,
+    pub label: String,
+    pub source_id: String,
+    pub book_id: String,
+    pub state: TaskState,
+    pub stage: String,
+    pub current: u64,
+    pub total: u64,
+    pub percent: f32,
+    pub message: String,
+    pub output_path: Option<String>,
+    pub error: Option<String>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineConfig {
     #[serde(default = "default_data_dir")]
@@ -167,9 +308,17 @@ pub enum EngineEvent {
         percent: f32,
         message: String,
     },
+    TaskPaused {
+        task_id: String,
+    },
+    TaskResumed {
+        task_id: String,
+    },
     TaskCompleted {
         task_id: String,
         summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_path: Option<String>,
     },
     TaskCancelled {
         task_id: String,

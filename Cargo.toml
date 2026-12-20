@@ -19,9 +19,32 @@ csbindgen = "1.9.8"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0"
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "io-util", "net"] }
+tokio-util = "0.7.20"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+
+aes = "0.8"
+base64 = "0.22"
+cbc = { version = "0.1", features = ["std"] }
+chardetng = "0.1"
+encoding_rs = "0.8.44"
+futures-util = "0.3.34"
+hex = "0.4.3"
+html-escape = "0.2"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+quick-xml = "0.37"
+regex = "1.13.2"
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls", "cookies", "gzip", "deflate", "brotli", "json", "socks", "stream", "charset", "http2"] }
+scraper = "0.22"
+sha1 = "0.10"
+sha2 = "0.10"
+tempfile = "3.27.0"
+toml = "0.8"
+url = "2.5.9"
+uuid = { version = "1.29.3", features = ["v5"] }
+zhconv = "0.4.2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 jnovel-core = { path = "crates/jnovel-core" }
 jnovel-sources = { path = "crates/jnovel-sources" }
