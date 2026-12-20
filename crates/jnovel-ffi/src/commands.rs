@@ -1026,7 +1026,7 @@ async fn execute_download_and_export(
 
     let format = args
         .format
-        .unwrap_or(match cfg.export.default_format.as_str() {
+        .unwrap_or_else(|| match cfg.export.default_format.as_str() {
             "txt" => ExportFormat::Txt,
             "chapter_txt" => ExportFormat::ChapterTxt,
             _ => ExportFormat::Epub,
