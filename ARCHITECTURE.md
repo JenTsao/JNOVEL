@@ -29,7 +29,7 @@
 | `so-novel` | **AGPL-3.0** | **仅净室重写**（借鉴规则引擎概念、聚合排序思路与反爬规律，不复制源码/资源/规则正文） | 隐藏启动遥测 `ClientReportRepository`、错误时 `System.exit(1)`、`GET /book-delete`、硬编码 `127.0.0.1:8000` CF 代理、全量剥离 HTML 实体、`Javet/V8` 重运行时、`SearchParser` 默认 UTF-8 乱码 |
 | `swiftcat-downloader-flutter` | **SSLA 1.0**（非商业强传染） | **仅净室重写**（借鉴“整书缓存 ZIP → 解压 → 解密 → 导出”流水线与智能输入交互） | 硬编码私有 App 签名/AES 密钥、EPUB 双重 XML 转义、悬空字体引用、Zip-Slip 未校验路径、重复 `BookDownloader` 类 |
 
-> **建议协议**：`Jnovel` 自身采用 **MIT** 或 **Apache-2.0**（待确认），仓库根目录与 `3apart/` 严格隔离，确保零 AGPL/SSLA 代码污染。
+> **开源协议**：`Jnovel` 自身采用 **Apache-2.0**，仓库根目录与 `3apart/` 严格隔离，确保零 AGPL/SSLA 代码污染。
 
 ### 1.3 已验证的本机工具链
 - **Rust**：`rustc 1.97.1` / `cargo 1.97.1`
@@ -362,14 +362,14 @@ sequenceDiagram
 
 ---
 
-> **已确认选型**：**Avalonia UI 11 + FluentAvaloniaUI**（跨平台） · **`jnovel-ffi`**（`cdylib` + `csbindgen` + JSON 事件回调） · **`boa_engine`**（纯 Rust JS 沙箱） · 协议暂按 MIT（可按需切换 Apache-2.0）。
+> **已确认选型**：**Avalonia UI 11 + FluentAvaloniaUI**（跨平台） · **`jnovel-ffi`**（`cdylib` + `csbindgen` + JSON 事件回调） · **`boa_engine`**（纯 Rust JS 沙箱） · 协议采用 **Apache-2.0**。
 
 ## 7. 决策记录
 
 1. **C# 桌面框架**：已确认 **Avalonia UI 11 + FluentAvaloniaUI**（跨平台、现代 Fluent 外观、纯 NuGet 无需额外 Workload）。
 2. **Rust ↔ C# 桥接**：已确认 **`jnovel-ffi`**（`cdylib` + `csbindgen` + C ABI + JSON 信封与节流回调）。
 3. **规则 JS 沙箱**：已确认纯 Rust **`boa_engine`**（Windows MSVC 零 C 工具链编译风险）。
-4. **开源协议**：暂按 **MIT**（如需改为 Apache-2.0 可随时调整）。
+4. **开源协议**：采用 **Apache License 2.0**。
 
 当前 **M0–M6 一期交付已完成**，详见 [README.md](README.md)：
 
