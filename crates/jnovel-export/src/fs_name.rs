@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use jnovel_core::{SourceError, now_ms};
@@ -72,8 +72,9 @@ pub fn archive_existing_output(target: &Path) -> Result<Option<PathBuf>, SourceE
     Ok(Some(dest))
 }
 
-/// Writes bytes to `<target>.part` first and atomically renames into place.
-pub fn write_bytes_atomic(target: &Path, bytes: &[u8]) -> Result<(), SourceError> {
+/// Opens a buffered `<target>.part` writer for streaming large outputs (EPUB / HTML ZIP)
+/// directly to disk without buffering the entire archive in RAM.
+pub fn begin_atomic_write(target: &Path) -> Result<(PathBuf, BufWriter<fs::File>), SourceError> {
     if let Some(parent) = target.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -88,19 +89,33 @@ pub fn write_bytes_atomic(target: &Path, bytes: &[u8]) -> Result<(), SourceError
             .unwrap_or_else(|| "output".to_string())
     );
     let part_path = target.with_file_name(part_name);
-    {
-        let mut f = fs::File::create(&part_path)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-    }
+    let file = fs::File::create(&part_path)?;
+    Ok((part_path, BufWriter::with_capacity(64 * 1024, file)))
+}
 
-    if fs::rename(&part_path, target).is_err() {
+/// Flushes, fsyncs, and atomically moves a completed `.part` file into `target`.
+pub fn commit_atomic_write(
+    part_path: &Path,
+    mut writer: BufWriter<fs::File>,
+    target: &Path,
+) -> Result<(), SourceError> {
+    writer.flush()?;
+    writer.get_ref().sync_all()?;
+    drop(writer);
+    if fs::rename(part_path, target).is_err() {
         if target.exists() {
             let _ = fs::remove_file(target);
         }
-        fs::rename(&part_path, target)?;
+        fs::rename(part_path, target)?;
     }
     Ok(())
+}
+
+/// Writes bytes to `<target>.part` first and atomically renames into place.
+pub fn write_bytes_atomic(target: &Path, bytes: &[u8]) -> Result<(), SourceError> {
+    let (part_path, mut writer) = begin_atomic_write(target)?;
+    writer.write_all(bytes)?;
+    commit_atomic_write(&part_path, writer, target)
 }
 
 #[cfg(test)]

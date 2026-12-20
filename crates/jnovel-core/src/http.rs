@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use reqwest::header::{
@@ -65,6 +67,8 @@ impl HttpClient {
         let mut builder = Client::builder()
             .timeout(Duration::from_millis(cfg.timeout_ms.max(1_000)))
             .connect_timeout(Duration::from_millis(cfg.timeout_ms.clamp(1_000, 10_000)))
+            .pool_max_idle_per_host(8)
+            .tcp_keepalive(Duration::from_secs(30))
             .cookie_store(true)
             .gzip(true)
             .brotli(true)
@@ -108,14 +112,29 @@ impl HttpClient {
     pub async fn resolve_short_link(&self, initial_url: &str) -> Result<String, SourceError> {
         use crate::input::is_allowed_short_link_host;
 
-        let no_redirect = Client::builder()
-            .timeout(Duration::from_millis(
-                self.cfg.timeout_ms.clamp(2_000, 10_000),
-            ))
-            .redirect(reqwest::redirect::Policy::none())
-            .danger_accept_invalid_certs(self.cfg.ignore_ssl)
-            .build()
-            .map_err(|e| SourceError::Network(format!("failed to build redirect client: {e}")))?;
+        static NO_REDIRECT_CLIENTS: OnceLock<Mutex<HashMap<(u64, bool), Client>>> = OnceLock::new();
+        let timeout_ms = self.cfg.timeout_ms.clamp(2_000, 10_000);
+        let key = (timeout_ms, self.cfg.ignore_ssl);
+        let no_redirect = {
+            let map = NO_REDIRECT_CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
+            let mut guard = map
+                .lock()
+                .map_err(|_| SourceError::Internal("redirect client lock poisoned".to_string()))?;
+            if let Some(existing) = guard.get(&key) {
+                existing.clone()
+            } else {
+                let built = Client::builder()
+                    .timeout(Duration::from_millis(timeout_ms))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .danger_accept_invalid_certs(self.cfg.ignore_ssl)
+                    .build()
+                    .map_err(|e| {
+                        SourceError::Network(format!("failed to build redirect client: {e}"))
+                    })?;
+                guard.insert(key, built.clone());
+                built
+            }
+        };
 
         let mut current = initial_url.trim().to_string();
         for _ in 0..5 {
@@ -382,5 +401,76 @@ impl HttpClient {
                 Ok(start.elapsed().as_millis() as u64)
             }
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ClientCacheKey {
+    timeout_ms: u64,
+    proxy_url: Option<String>,
+    ignore_ssl: bool,
+    allow_private_network: bool,
+}
+
+/// Thread-safe per-source `HttpClient` pool preserving TCP/TLS keep-alive connections,
+/// HTTP/2 multiplexing, and session cookies across chapters (avoiding per-request client rebuilds).
+#[derive(Default)]
+pub struct HttpClientPool {
+    clients: Mutex<HashMap<ClientCacheKey, HttpClient>>,
+}
+
+impl HttpClientPool {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get_or_create(&self, cfg: HttpClientConfig) -> Result<HttpClient, SourceError> {
+        let key = ClientCacheKey {
+            timeout_ms: cfg.timeout_ms.max(1_000),
+            proxy_url: cfg.proxy_url.clone().filter(|s| !s.trim().is_empty()),
+            ignore_ssl: cfg.ignore_ssl,
+            allow_private_network: cfg.allow_private_network,
+        };
+        let mut guard = self
+            .clients
+            .lock()
+            .map_err(|_| SourceError::Internal("http client pool lock poisoned".to_string()))?;
+        if let Some(existing) = guard.get(&key) {
+            return Ok(existing.clone());
+        }
+        let client = HttpClient::new(cfg)?;
+        guard.insert(key, client.clone());
+        Ok(client)
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.clients.lock().map(|g| g.len()).unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_client_pool_reuses_matching_configs() {
+        let pool = HttpClientPool::new();
+        let _c1 = pool.get_or_create(HttpClientConfig::default()).unwrap();
+        let _c2 = pool.get_or_create(HttpClientConfig::default()).unwrap();
+        assert_eq!(pool.len(), 1);
+
+        let _c3 = pool
+            .get_or_create(HttpClientConfig {
+                timeout_ms: 5_000,
+                ..HttpClientConfig::default()
+            })
+            .unwrap();
+        assert_eq!(pool.len(), 2);
     }
 }

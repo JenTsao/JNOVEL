@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -164,16 +164,22 @@ impl BookCacheStore {
     }
 
     pub fn append_chapter_entry(&self, entry: &ChapterJournalEntry) -> Result<(), SourceError> {
+        let mut writer = self.open_journal_writer()?;
+        writer.append(entry)?;
+        writer.flush()
+    }
+
+    /// Opens a persistent buffered handle for high-throughput batch writes to `chapters.jsonl`,
+    /// avoiding repeated open/close syscalls on every chapter.
+    pub fn open_journal_writer(&self) -> Result<JournalWriter, SourceError> {
         let journal_path = self.dir.join(JOURNAL_FILE);
-        let line =
-            serde_json::to_string(entry).map_err(|e| SourceError::Serialization(e.to_string()))?;
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(journal_path)?;
-        writeln!(file, "{line}")?;
-        file.flush()?;
-        Ok(())
+        Ok(JournalWriter {
+            writer: BufWriter::with_capacity(64 * 1024, file),
+        })
     }
 
     pub fn load_snapshot(&self) -> Result<CachedBookSnapshot, SourceError> {
@@ -214,6 +220,30 @@ impl BookCacheStore {
             fs::remove_dir_all(&self.dir)?;
         }
         Ok(())
+    }
+}
+
+pub struct JournalWriter {
+    writer: BufWriter<fs::File>,
+}
+
+impl JournalWriter {
+    pub fn append(&mut self, entry: &ChapterJournalEntry) -> Result<(), SourceError> {
+        serde_json::to_writer(&mut self.writer, entry)
+            .map_err(|e| SourceError::Serialization(e.to_string()))?;
+        self.writer.write_all(b"\n")?;
+        Ok(())
+    }
+
+    pub fn flush(&mut self) -> Result<(), SourceError> {
+        self.writer.flush()?;
+        Ok(())
+    }
+}
+
+impl Drop for JournalWriter {
+    fn drop(&mut self) {
+        let _ = self.writer.flush();
     }
 }
 

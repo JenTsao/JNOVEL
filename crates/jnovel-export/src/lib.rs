@@ -12,11 +12,15 @@ use jnovel_core::SourceError;
 use serde::{Deserialize, Serialize};
 
 pub use cleaner::{
-    CleanOptions, bounded_decode_entities, clean_chapter_to_paragraphs, clean_invisible_and_pua,
+    CleanOptions, CompiledCleaner, bounded_decode_entities, bounded_decode_entities_cow,
+    clean_chapter_to_paragraphs, clean_invisible_and_pua, clean_invisible_and_pua_cow,
     extract_image_urls, normalize_chapter_title, strip_html_tags,
 };
 pub use epub::export_epub3;
-pub use fs_name::{archive_existing_output, safe_fs_name, write_bytes_atomic};
+pub use fs_name::{
+    archive_existing_output, begin_atomic_write, commit_atomic_write, safe_fs_name,
+    write_bytes_atomic,
+};
 pub use html_zip::export_html_zip;
 pub use images::{DetectedImageFormat, ImageAsset, prepare_image_asset, sniff_image_format};
 pub use txt::{export_chapter_txt, export_single_txt};
@@ -191,5 +195,50 @@ mod tests {
         let folder = export_book(&book, &chapters, &ch_opts, dir.path()).unwrap();
         assert!(folder.join("0000_书籍信息.txt").exists());
         assert!(folder.join("0001_第1章 开始.txt").exists());
+    }
+
+    #[test]
+    fn streams_300_chapter_epub3_with_precompiled_cleaner() {
+        let dir = tempfile::tempdir().unwrap();
+        let book = ExportBook {
+            source_id: "bench".into(),
+            book_id: "300".into(),
+            title: "性能验证测试书".into(),
+            author: "基准作者".into(),
+            intro: "用于验证流式 EPUB3 导出与预编译清洗性能".into(),
+            source_name: "Bench".into(),
+            status: Some("完结".into()),
+            cover_bytes: None,
+        };
+        let body = "<p>这是干净的正文第一段，没有实体和隐藏字符。</p><p>第二段继续推进剧情发展。</p><div class='ads'>广告</div>";
+        let chapters: Vec<ExportChapter> = (1..=300)
+            .map(|i| ExportChapter {
+                id: format!("c{i}"),
+                title: format!("第{i}章 测试标题"),
+                volume: if i % 100 == 1 {
+                    Some(format!("第{}卷", i / 100 + 1))
+                } else {
+                    None
+                },
+                content_xhtml: body.to_string(),
+                inline_images: Vec::new(),
+            })
+            .collect();
+        let opts = ExportOptions {
+            format: ExportFormat::Epub,
+            clean: CleanOptions {
+                filter_tags_css: vec!["div.ads".to_string()],
+                filter_text_regex: Some("不存在的广告词".to_string()),
+                ..CleanOptions::default()
+            },
+            ..ExportOptions::default()
+        };
+        let start = std::time::Instant::now();
+        let out = export_book(&book, &chapters, &opts, dir.path()).unwrap();
+        let elapsed = start.elapsed();
+        assert!(out.exists());
+        let size = std::fs::metadata(&out).unwrap().len();
+        assert!(size > 10_000);
+        println!("300-chapter streaming EPUB3 export: {elapsed:?}, {size} bytes");
     }
 }

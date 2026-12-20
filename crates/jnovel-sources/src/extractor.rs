@@ -205,9 +205,25 @@ pub fn apply_pipeline(input: &str, steps: &[TransformStep]) -> Result<String, So
                 pattern,
                 replacement,
             } => {
-                let re = regex::Regex::new(pattern)
-                    .map_err(|e| SourceError::InvalidInput(format!("bad @regex pattern: {e}")))?;
-                re.replace_all(&cur, replacement.as_str()).into_owned()
+                thread_local! {
+                    static RE_CACHE: std::cell::RefCell<std::collections::HashMap<String, Regex>> =
+                        std::cell::RefCell::new(std::collections::HashMap::new());
+                }
+                RE_CACHE.with(|cache| -> Result<String, SourceError> {
+                    let mut map = cache.borrow_mut();
+                    if let Some(re) = map.get(pattern) {
+                        return Ok(re.replace_all(&cur, replacement.as_str()).into_owned());
+                    }
+                    if map.len() > 128 {
+                        map.clear();
+                    }
+                    let re = Regex::new(pattern).map_err(|e| {
+                        SourceError::InvalidInput(format!("bad @regex pattern: {e}"))
+                    })?;
+                    let replaced = re.replace_all(&cur, replacement.as_str()).into_owned();
+                    map.insert(pattern.clone(), re);
+                    Ok(replaced)
+                })?
             }
             TransformStep::Replace { from, to } => cur.replace(from.as_str(), to.as_str()),
             TransformStep::Trim => cur.trim().to_string(),

@@ -1,13 +1,13 @@
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use jnovel_core::{
     BatchChapterReq, BookDetail, BookRef, ChapterPayload, ChapterRef, CrawlHints, HttpClient,
-    HttpClientConfig, NovelSource, RequestCtx, SearchHit, SearchOptions, SourceCapabilities,
-    SourceError,
+    HttpClientConfig, HttpClientPool, NovelSource, RequestCtx, SearchHit, SearchOptions,
+    SourceCapabilities, SourceError,
 };
 use reqwest::Method;
 use scraper::{Html, Selector};
@@ -26,6 +26,10 @@ pub struct RuleSource {
     rule: RuleDefinition,
     global_proxy: Option<String>,
     allow_private_network: bool,
+    http_pool: HttpClientPool,
+    book_url_re: Option<regex::Regex>,
+    next_chapter_re: Option<regex::Regex>,
+    toc_item_sel: OnceLock<Option<Selector>>,
 }
 
 impl RuleSource {
@@ -34,10 +38,24 @@ impl RuleSource {
         global_proxy: Option<String>,
         allow_private_network: bool,
     ) -> Self {
+        let book_url_re = if rule.book.url.trim().is_empty() {
+            None
+        } else {
+            regex::Regex::new(&rule.book.url).ok()
+        };
+        let next_chapter_re = if rule.chapter.next_chapter_link.trim().is_empty() {
+            None
+        } else {
+            regex::Regex::new(&rule.chapter.next_chapter_link).ok()
+        };
         Self {
             rule,
             global_proxy,
             allow_private_network,
+            http_pool: HttpClientPool::new(),
+            book_url_re,
+            next_chapter_re,
+            toc_item_sel: OnceLock::new(),
         }
     }
 
@@ -46,12 +64,8 @@ impl RuleSource {
     }
 
     fn build_client(&self, ctx: &RequestCtx) -> Result<HttpClient, SourceError> {
-        let proxy = if self.rule.need_proxy {
-            ctx.proxy_url.clone().or_else(|| self.global_proxy.clone())
-        } else {
-            ctx.proxy_url.clone().or_else(|| self.global_proxy.clone())
-        };
-        HttpClient::new(HttpClientConfig {
+        let proxy = ctx.proxy_url.clone().or_else(|| self.global_proxy.clone());
+        self.http_pool.get_or_create(HttpClientConfig {
             timeout_ms: if ctx.timeout_ms > 0 {
                 ctx.timeout_ms
             } else {
@@ -67,8 +81,7 @@ impl RuleSource {
     }
 
     fn extract_book_id_from_url(&self, book_url: &str) -> String {
-        if !self.rule.book.url.trim().is_empty()
-            && let Ok(re) = regex::Regex::new(&self.rule.book.url)
+        if let Some(re) = self.book_url_re.as_ref()
             && let Some(cap) = re.captures(book_url)
             && let Some(m) = cap.get(1)
         {
@@ -470,19 +483,21 @@ impl NovelSource for RuleSource {
     ) -> Result<Vec<ChapterRef>, SourceError> {
         let client = self.build_client(ctx)?;
         let initial_url = self.resolve_toc_url(book_ref);
-        let item_sel = Selector::parse(&parse_expr(&self.rule.toc.item).selector)
-            .map_err(|e| SourceError::InvalidInput(format!("invalid toc.item selector: {e:?}")))?;
+        let item_sel = self
+            .toc_item_sel
+            .get_or_init(|| Selector::parse(&parse_expr(&self.rule.toc.item).selector).ok())
+            .as_ref()
+            .ok_or_else(|| SourceError::InvalidInput("invalid toc.item selector".to_string()))?;
 
         let mut chapters: Vec<ChapterRef> = Vec::new();
         let mut seen_urls = HashSet::new();
         let mut visited_pages = HashSet::new();
-        let mut page_queue = vec![initial_url];
+        let mut page_queue = VecDeque::from([initial_url]);
 
         for _ in 0..MAX_TOC_PAGES {
-            if page_queue.is_empty() {
+            let Some(page_url) = page_queue.pop_front() else {
                 break;
-            }
-            let page_url = page_queue.remove(0);
+            };
             if page_url.is_empty() || !visited_pages.insert(page_url.clone()) {
                 continue;
             }
@@ -511,7 +526,7 @@ impl NovelSource for RuleSource {
                 Html::parse_document(&list_html)
             };
 
-            for anchor in parse_doc.select(&item_sel) {
+            for anchor in parse_doc.select(item_sel) {
                 let title = strip_inline_html(&anchor.text().collect::<String>());
                 let href = anchor.value().attr("href").unwrap_or_default();
                 let abs = resolve_abs_url(Some(&resp.final_url), href);
@@ -538,7 +553,7 @@ impl NovelSource for RuleSource {
                             if let Some(val) = opt.value().attr("value") {
                                 let abs = resolve_abs_url(Some(&resp.final_url), val);
                                 if !visited_pages.contains(&abs) && !page_queue.contains(&abs) {
-                                    page_queue.push(abs);
+                                    page_queue.push_back(abs);
                                 }
                             }
                         }
@@ -550,7 +565,7 @@ impl NovelSource for RuleSource {
                     if !next.is_empty() {
                         let abs = resolve_abs_url(Some(&resp.final_url), &next);
                         if !visited_pages.contains(&abs) && !page_queue.contains(&abs) {
-                            page_queue.push(abs);
+                            page_queue.push_back(abs);
                         }
                     }
                 }
@@ -575,11 +590,7 @@ impl NovelSource for RuleSource {
         ctx: &RequestCtx,
     ) -> Result<Vec<ChapterPayload>, SourceError> {
         let client = self.build_client(ctx)?;
-        let stop_re = if !self.rule.chapter.next_chapter_link.trim().is_empty() {
-            regex::Regex::new(&self.rule.chapter.next_chapter_link).ok()
-        } else {
-            None
-        };
+        let stop_re = self.next_chapter_re.as_ref();
 
         let mut payloads = Vec::with_capacity(req.chapters.len());
         for ch in &req.chapters {
@@ -597,7 +608,7 @@ impl NovelSource for RuleSource {
                     break;
                 }
                 if page_idx > 0
-                    && let Some(re) = stop_re.as_ref()
+                    && let Some(re) = stop_re
                     && re.is_match(&url)
                 {
                     break;
@@ -665,7 +676,7 @@ impl NovelSource for RuleSource {
                 }
 
                 if !candidate_next.is_empty() {
-                    if let Some(re) = stop_re.as_ref()
+                    if let Some(re) = stop_re
                         && re.is_match(&candidate_next)
                     {
                         break;
@@ -758,6 +769,9 @@ fn non_empty(s: String) -> Option<String> {
 }
 
 fn strip_inline_html(s: &str) -> String {
+    if !s.contains('<') {
+        return s.trim().to_string();
+    }
     static RE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"<[^>]+>").unwrap());
     RE.replace_all(s, "").trim().to_string()

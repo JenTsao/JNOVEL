@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use jnovel_core::{
     BatchChapterReq, BookDetail, BookRef, ChapterPayload, ChapterRef, CrawlHints, HttpClient,
-    HttpClientConfig, NovelSource, RequestCtx, SearchHit, SearchOptions, SourceCapabilities,
-    SourceError, collect_maps, pick_cover, pick_string, value_to_string_lossy,
+    HttpClientConfig, HttpClientPool, NovelSource, RequestCtx, SearchHit, SearchOptions,
+    SourceCapabilities, SourceError, collect_maps, pick_cover, pick_string, value_to_string_lossy,
 };
 use reqwest::Method;
 use scraper::{Html, Selector};
@@ -27,6 +27,7 @@ pub struct TomatoSource {
     rr_index: AtomicUsize,
     dead_endpoints: Arc<Mutex<HashSet<String>>>,
     last_dir_call: Arc<tokio::sync::Mutex<Option<Instant>>>,
+    http_pool: HttpClientPool,
 }
 
 impl TomatoSource {
@@ -61,11 +62,12 @@ impl TomatoSource {
             rr_index: AtomicUsize::new(0),
             dead_endpoints: Arc::new(Mutex::new(HashSet::new())),
             last_dir_call: Arc::new(tokio::sync::Mutex::new(None)),
+            http_pool: HttpClientPool::new(),
         }
     }
 
     fn build_client(&self, ctx: &RequestCtx) -> Result<HttpClient, SourceError> {
-        HttpClient::new(HttpClientConfig {
+        self.http_pool.get_or_create(HttpClientConfig {
             timeout_ms: if ctx.timeout_ms > 0 {
                 ctx.timeout_ms
             } else {

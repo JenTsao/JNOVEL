@@ -8,8 +8,10 @@ use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::cleaner::{clean_chapter_to_paragraphs, normalize_chapter_title};
-use crate::fs_name::{archive_existing_output, safe_fs_name, write_bytes_atomic};
+use crate::cleaner::{CompiledCleaner, normalize_chapter_title};
+use crate::fs_name::{
+    archive_existing_output, begin_atomic_write, commit_atomic_write, safe_fs_name,
+};
 use crate::images::{ImageAsset, prepare_image_asset};
 use crate::zhconv_ext::convert_chinese;
 use crate::{ExportBook, ExportChapter, ExportOptions};
@@ -181,9 +183,10 @@ pub fn export_epub3(
         .as_deref()
         .and_then(|raw| prepare_image_asset(raw, Some(1600)));
 
-    let mut buffer = Cursor::new(Vec::new());
-    {
-        let mut zip = ZipWriter::new(&mut buffer);
+    let cleaner = CompiledCleaner::new(&opts.clean);
+    let (part_path, part_writer) = begin_atomic_write(&out_path)?;
+    let write_res: Result<(), SourceError> = (|| {
+        let mut zip = ZipWriter::new(part_writer);
         let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
@@ -348,8 +351,7 @@ pub fn export_epub3(
                     }
                 });
 
-            let paragraphs =
-                clean_chapter_to_paragraphs(&ch.content_xhtml, &norm_title, &opts.clean);
+            let paragraphs = cleaner.clean_chapter_to_paragraphs(&ch.content_xhtml, &norm_title);
             let mut ch_img_hrefs = Vec::new();
             if opts.embed_images {
                 for raw_img in &ch.inline_images {
@@ -457,11 +459,16 @@ pub fn export_epub3(
             .map_err(|e| SourceError::Archive(e.to_string()))?;
         zip.write_all(&opf_bytes)?;
 
-        zip.finish()
+        let finished_writer = zip
+            .finish()
             .map_err(|e| SourceError::Archive(e.to_string()))?;
-    }
+        commit_atomic_write(&part_path, finished_writer, &out_path)
+    })();
 
-    write_bytes_atomic(&out_path, buffer.get_ref())?;
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&part_path);
+        return Err(err);
+    }
     Ok(out_path)
 }
 

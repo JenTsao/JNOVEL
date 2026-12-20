@@ -10,6 +10,7 @@ name = "jnovel_ffi"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+futures-util.workspace = true
 jnovel-core.workspace = true
 jnovel-export.workspace = true
 jnovel-sources.workspace = true

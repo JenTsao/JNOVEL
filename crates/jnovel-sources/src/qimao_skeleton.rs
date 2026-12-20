@@ -4,8 +4,8 @@ use std::path::Path;
 use async_trait::async_trait;
 use jnovel_core::{
     Aes128CbcDecryptor, ArchiveFetchResult, ArchiveLimits, BookDetail, BookRef, ChapterRef,
-    HttpClient, HttpClientConfig, NovelSource, QimaoSourceConfig, RequestCtx, SearchHit,
-    SearchOptions, SourceCapabilities, SourceError, extract_and_decrypt_zip, pick_cover,
+    HttpClient, HttpClientConfig, HttpClientPool, NovelSource, QimaoSourceConfig, RequestCtx,
+    SearchHit, SearchOptions, SourceCapabilities, SourceError, extract_and_decrypt_zip, pick_cover,
     pick_string, pick_u64,
 };
 use reqwest::Method;
@@ -18,6 +18,7 @@ pub struct QimaoSkeletonSource {
     cfg: QimaoSourceConfig,
     global_proxy: Option<String>,
     allow_private_network: bool,
+    http_pool: HttpClientPool,
 }
 
 impl QimaoSkeletonSource {
@@ -46,6 +47,7 @@ impl QimaoSkeletonSource {
             cfg,
             global_proxy,
             allow_private_network,
+            http_pool: HttpClientPool::new(),
         }
     }
 
@@ -62,7 +64,7 @@ impl QimaoSkeletonSource {
     }
 
     fn build_client(&self, ctx: &RequestCtx) -> Result<HttpClient, SourceError> {
-        HttpClient::new(HttpClientConfig {
+        self.http_pool.get_or_create(HttpClientConfig {
             timeout_ms: if ctx.timeout_ms > 0 {
                 ctx.timeout_ms
             } else {
@@ -364,6 +366,9 @@ impl NovelSource for QimaoSkeletonSource {
 }
 
 fn strip_highlight_tags(s: &str) -> String {
+    if !s.contains('<') {
+        return s.trim().to_string();
+    }
     static RE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"<[^>]+>").unwrap());
     RE.replace_all(s, "").trim().to_string()

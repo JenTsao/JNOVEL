@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use jnovel_core::{SourceError, encode_text_bytes};
 
-use crate::cleaner::{clean_chapter_to_paragraphs, normalize_chapter_title};
+use crate::cleaner::{CompiledCleaner, normalize_chapter_title};
 use crate::fs_name::{archive_existing_output, safe_fs_name, write_bytes_atomic};
 use crate::zhconv_ext::convert_chinese;
 use crate::{ExportBook, ExportChapter, ExportOptions};
@@ -52,7 +52,9 @@ pub fn export_single_txt(
         archive_existing_output(&out_path)?;
     }
 
-    let mut text = build_book_header(book, opts);
+    let cleaner = CompiledCleaner::new(&opts.clean);
+    let mut text = String::with_capacity(chapters.len().saturating_mul(2048));
+    text.push_str(&build_book_header(book, opts));
     let mut last_volume: Option<String> = None;
 
     for ch in chapters {
@@ -72,7 +74,7 @@ pub fn export_single_txt(
         let ch_title = convert_chinese(&norm_title, opts.conversion);
         text.push_str(&format!("{ch_title}\n\n"));
 
-        let paras = clean_chapter_to_paragraphs(&ch.content_xhtml, &norm_title, &opts.clean);
+        let paras = cleaner.clean_chapter_to_paragraphs(&ch.content_xhtml, &norm_title);
         for p in paras {
             let p_conv = convert_chinese(&p, opts.conversion);
             text.push_str(&format!("　　{p_conv}\n"));
@@ -99,6 +101,7 @@ pub fn export_chapter_txt(
     }
     fs::create_dir_all(&folder)?;
 
+    let cleaner = CompiledCleaner::new(&opts.clean);
     let header = build_book_header(book, opts);
     let (header_bytes, _) = encode_text_bytes(&header, &opts.txt_encoding);
     write_bytes_atomic(&folder.join("0000_书籍信息.txt"), &header_bytes)?;
@@ -111,7 +114,7 @@ pub fn export_chapter_txt(
         };
         let ch_title = convert_chinese(&norm_title, opts.conversion);
         let mut body = format!("{ch_title}\n\n");
-        for p in clean_chapter_to_paragraphs(&ch.content_xhtml, &norm_title, &opts.clean) {
+        for p in cleaner.clean_chapter_to_paragraphs(&ch.content_xhtml, &norm_title) {
             let p_conv = convert_chinese(&p, opts.conversion);
             body.push_str(&format!("　　{p_conv}\n"));
         }

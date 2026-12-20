@@ -942,9 +942,10 @@ async fn execute_download_and_export(
                 }
             })
             .await?;
+        let mut journal = cache.open_journal_writer()?;
         for ch in &selected {
             if let Some(text) = resolve_chapter_payload(&decrypted, &ch.id) {
-                cache.append_chapter_entry(&ChapterJournalEntry {
+                journal.append(&ChapterJournalEntry {
                     chapter_id: ch.id.clone(),
                     index: ch.index,
                     title: ch.title.clone(),
@@ -959,6 +960,7 @@ async fn execute_download_and_export(
                 chapters_failed += 1;
             }
         }
+        journal.flush()?;
     } else {
         let pipe_cfg = PipelineConfig {
             concurrency: hints.concurrency.max(1),
@@ -1052,22 +1054,43 @@ async fn execute_download_and_export(
         {
             let mut inline_images = Vec::new();
             if fetch_inline && let Some(c) = media_http.as_ref() {
-                for img_url in extract_image_urls(body, ch.url.as_deref())
+                let urls: Vec<String> = extract_image_urls(body, ch.url.as_deref())
                     .into_iter()
                     .take(12)
-                {
-                    let cached = if let Some(hit) = image_cache.get(&img_url) {
-                        hit.clone()
-                    } else {
-                        let fetched = c
-                            .fetch_bytes(&img_url, 5 * 1024 * 1024, Some(cancel))
-                            .await
-                            .ok();
-                        image_cache.insert(img_url, fetched.clone());
-                        fetched
-                    };
-                    if let Some(bytes) = cached {
-                        inline_images.push(bytes);
+                    .collect();
+                let mut to_fetch = Vec::new();
+                for u in &urls {
+                    if !image_cache.contains_key(u) {
+                        to_fetch.push(u.clone());
+                    }
+                }
+                if !to_fetch.is_empty() {
+                    use futures_util::stream::{self, StreamExt};
+                    let fetched: Vec<(String, Option<Vec<u8>>)> = stream::iter(to_fetch)
+                        .map(|img_url| {
+                            let client = c.clone();
+                            let tok = cancel.clone();
+                            async move {
+                                let bytes = client
+                                    .fetch_bytes(&img_url, 5 * 1024 * 1024, Some(&tok))
+                                    .await
+                                    .ok();
+                                (img_url, bytes)
+                            }
+                        })
+                        .buffer_unordered(4)
+                        .collect()
+                        .await;
+                    if image_cache.len() > 64 {
+                        image_cache.clear();
+                    }
+                    for (u, bytes) in fetched {
+                        image_cache.insert(u, bytes);
+                    }
+                }
+                for img_url in &urls {
+                    if let Some(Some(bytes)) = image_cache.get(img_url) {
+                        inline_images.push(bytes.clone());
                     }
                 }
             }

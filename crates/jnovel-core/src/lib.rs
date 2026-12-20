@@ -18,8 +18,8 @@ pub use archive::{
     Aes128CbcDecryptor, ArchiveLimits, extract_and_decrypt_zip, resolve_chapter_payload,
 };
 pub use cache::{
-    BookCacheStore, CachedBookSnapshot, apply_range, list_cached_books, load_history, now_ms,
-    record_history, update_title_tracking_previous,
+    BookCacheStore, CachedBookSnapshot, JournalWriter, apply_range, list_cached_books,
+    load_history, now_ms, record_history, update_title_tracking_previous,
 };
 pub use config::{
     ExportConfig, JnovelConfig, NetworkConfig, QimaoSourceConfig, SchedulerConfig, SourcesConfig,
@@ -27,7 +27,7 @@ pub use config::{
 };
 pub use encoding::{decode_html_bytes, encode_text_bytes};
 pub use error::SourceError;
-pub use http::{HttpClient, HttpClientConfig, TextResponse};
+pub use http::{HttpClient, HttpClientConfig, HttpClientPool, TextResponse};
 pub use input::{is_allowed_short_link_host, parse_smart_input};
 pub use json_extract::{
     JsonMap, collect_maps, pick_cover, pick_i64, pick_string, pick_tags, pick_u64,

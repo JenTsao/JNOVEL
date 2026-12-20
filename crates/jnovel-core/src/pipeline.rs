@@ -199,15 +199,21 @@ where
         });
     }
 
+    let mut journal = cache.open_journal_writer()?;
     while let Some(res) = join_set.join_next().await {
         if cancel.is_cancelled() {
             join_set.abort_all();
+            let _ = journal.flush();
             return Err(SourceError::Cancelled);
         }
         let (chunk_refs, payloads, failures) = match res {
             Ok(Ok(triple)) => triple,
-            Ok(Err(e)) => return Err(e),
+            Ok(Err(e)) => {
+                let _ = journal.flush();
+                return Err(e);
+            }
             Err(join_err) => {
+                let _ = journal.flush();
                 return Err(SourceError::Internal(format!(
                     "pipeline task join error: {join_err}"
                 )));
@@ -219,7 +225,7 @@ where
 
         for payload in payloads {
             let meta = ref_map.get(payload.id.as_str());
-            cache.append_chapter_entry(&ChapterJournalEntry {
+            journal.append(&ChapterJournalEntry {
                 chapter_id: payload.id.clone(),
                 index: meta.map(|m| m.index).unwrap_or(0),
                 title: if payload.title.trim().is_empty() {
@@ -238,7 +244,7 @@ where
         }
 
         for (ch, err_msg) in failures {
-            cache.append_chapter_entry(&ChapterJournalEntry {
+            journal.append(&ChapterJournalEntry {
                 chapter_id: ch.id.clone(),
                 index: ch.index,
                 title: ch.title.clone(),
@@ -252,6 +258,8 @@ where
             report.failed_chapter_ids.push(ch.id);
             completed += 1;
         }
+        // Flush once per completed batch rather than per chapter.
+        journal.flush()?;
 
         on_progress(
             completed,
@@ -312,7 +320,7 @@ where
             )
             .await;
             for payload in ok {
-                cache.append_chapter_entry(&ChapterJournalEntry {
+                journal.append(&ChapterJournalEntry {
                     chapter_id: payload.id.clone(),
                     index: ch.index,
                     title: if payload.title.trim().is_empty() {
@@ -330,7 +338,7 @@ where
                 report.failed = report.failed.saturating_sub(1);
             }
             for (failed_ch, err_msg) in failed {
-                cache.append_chapter_entry(&ChapterJournalEntry {
+                journal.append(&ChapterJournalEntry {
                     chapter_id: failed_ch.id.clone(),
                     index: failed_ch.index,
                     title: failed_ch.title.clone(),
@@ -343,6 +351,7 @@ where
                 still_failed.push(failed_ch.id);
             }
         }
+        journal.flush()?;
         report.failed_chapter_ids = still_failed;
     }
 
