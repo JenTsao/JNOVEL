@@ -41,7 +41,7 @@ scraper = "0.29.0"
 sha1 = "0.10"
 sha2 = "0.10"
 tempfile = "3.27.0"
-toml = "0.8"
+toml = "1.2"
 url = "2.5.9"
 uuid = { version = "1.29.3", features = ["v5"] }
 zhconv = { version = "0.4.2", default-features = false, features = ["mediawiki"] }
