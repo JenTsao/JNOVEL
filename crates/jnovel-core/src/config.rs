@@ -181,15 +181,21 @@ impl JnovelConfig {
     }
 
     pub fn from_engine_config(ec: EngineConfig) -> Self {
-        let mut cfg = Self::default();
-        cfg.data_dir = ec.data_dir;
-        cfg.download_dir = ec.download_dir;
-        cfg.log_level = ec.log_level;
-        cfg.scheduler.max_concurrent_tasks = ec.max_concurrent_tasks.max(1);
-        cfg.scheduler.progress_throttle_ms = ec.progress_throttle_ms;
-        cfg.network.proxy_url = ec.proxy_url;
-        cfg.network.allow_private_network = ec.allow_private_network;
-        cfg
+        Self {
+            data_dir: ec.data_dir,
+            download_dir: ec.download_dir,
+            log_level: ec.log_level,
+            scheduler: SchedulerConfig {
+                max_concurrent_tasks: ec.max_concurrent_tasks.max(1),
+                progress_throttle_ms: ec.progress_throttle_ms,
+            },
+            network: NetworkConfig {
+                proxy_url: ec.proxy_url,
+                allow_private_network: ec.allow_private_network,
+                ..NetworkConfig::default()
+            },
+            ..Self::default()
+        }
     }
 }
 
@@ -321,8 +327,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
 
-        let mut cfg = JnovelConfig::default();
-        cfg.download_dir = "./my-books".to_string();
+        let mut cfg = JnovelConfig {
+            download_dir: "./my-books".to_string(),
+            ..JnovelConfig::default()
+        };
         cfg.sources.tomato.api_endpoints = vec!["https://api.example.invalid".to_string()];
 
         save_config_atomic(&path, &cfg).unwrap();

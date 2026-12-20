@@ -43,7 +43,11 @@ fn sanitize_id_segment(raw: &str) -> String {
     } else if raw.contains('/') || raw.contains(':') || raw.len() > 64 {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(raw.as_bytes());
-        format!("{}_{}", &trimmed[..trimmed.len().min(24)], hex::encode(&digest[..6]))
+        format!(
+            "{}_{}",
+            &trimmed[..trimmed.len().min(24)],
+            hex::encode(&digest[..6])
+        )
     } else {
         trimmed.to_string()
     }
@@ -149,8 +153,8 @@ impl BookCacheStore {
 
     pub fn append_chapter_entry(&self, entry: &ChapterJournalEntry) -> Result<(), SourceError> {
         let journal_path = self.dir.join(JOURNAL_FILE);
-        let line = serde_json::to_string(entry)
-            .map_err(|e| SourceError::Serialization(e.to_string()))?;
+        let line =
+            serde_json::to_string(entry).map_err(|e| SourceError::Serialization(e.to_string()))?;
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -205,7 +209,8 @@ pub fn record_history(data_dir: &Path, entry: &HistoryEntry) -> Result<(), Sourc
     let logs_dir = data_dir.join("logs");
     fs::create_dir_all(&logs_dir)?;
     let path = logs_dir.join(HISTORY_FILE);
-    let line = serde_json::to_string(entry).map_err(|e| SourceError::Serialization(e.to_string()))?;
+    let line =
+        serde_json::to_string(entry).map_err(|e| SourceError::Serialization(e.to_string()))?;
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
     writeln!(file, "{line}")?;
     file.flush()?;
@@ -273,7 +278,7 @@ pub fn list_cached_books(data_dir: &Path) -> Vec<LibraryBookSummary> {
             });
         }
     }
-    items.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+    items.sort_by_key(|b| std::cmp::Reverse(b.updated_at_ms));
     items
 }
 
@@ -341,8 +346,14 @@ mod tests {
 
         assert_eq!(apply_range(&toc, &DownloadRange::All).len(), 5);
         let slice = apply_range(&toc, &DownloadRange::Range { start: 2, end: 4 });
-        assert_eq!(slice.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["c2", "c3", "c4"]);
+        assert_eq!(
+            slice.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            vec!["c2", "c3", "c4"]
+        );
         let latest = apply_range(&toc, &DownloadRange::Latest { count: 2 });
-        assert_eq!(latest.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["c4", "c5"]);
+        assert_eq!(
+            latest.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            vec!["c4", "c5"]
+        );
     }
 }

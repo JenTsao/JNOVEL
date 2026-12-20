@@ -50,7 +50,11 @@ async fn spawn_mock_server(
                 }
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let first_line = req.lines().next().unwrap_or("GET / HTTP/1.1");
-                let path = first_line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let path = first_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .to_string();
                 let (status, content_type, body) = h(path);
                 let header = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -125,7 +129,11 @@ async fn rule_engine_handles_search_og_fallback_boa_js_base64_and_cycle_guard() 
                 .as_bytes()
                 .to_vec(),
         ),
-        _ => ("404 Not Found".into(), "text/plain".into(), b"missing".to_vec()),
+        _ => (
+            "404 Not Found".into(),
+            "text/plain".into(),
+            b"missing".to_vec(),
+        ),
     })
     .await;
 
@@ -160,9 +168,14 @@ async fn rule_engine_handles_search_og_fallback_boa_js_base64_and_cycle_guard() 
         allow_private_network: true,
     };
 
-    let (hits, errors) =
-        aggregated_search(&[Arc::clone(&src)], "星辰测试", &SearchOptions::default(), &ctx, true)
-            .await;
+    let (hits, errors) = aggregated_search(
+        &[Arc::clone(&src)],
+        "星辰测试",
+        &SearchOptions::default(),
+        &ctx,
+        true,
+    )
+    .await;
     assert!(errors.is_empty());
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].title, "星辰测试");
@@ -293,8 +306,10 @@ async fn qimao_skeleton_downloads_and_decrypts_aes_cache_zip() {
     let mut zip_buf = Cursor::new(Vec::new());
     {
         let mut zw = zip::ZipWriter::new(&mut zip_buf);
-        zw.start_file("101.txt", SimpleFileOptions::default()).unwrap();
-        zw.write_all(&encrypt_b64(&key, &iv, "缓存包第一章内容")).unwrap();
+        zw.start_file("101.txt", SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(&encrypt_b64(&key, &iv, "缓存包第一章内容"))
+            .unwrap();
         zw.finish().unwrap();
     }
     let zip_bytes = zip_buf.into_inner();
@@ -318,7 +333,13 @@ async fn qimao_skeleton_downloads_and_decrypts_aes_cache_zip() {
                         return;
                     }
                     let req = String::from_utf8_lossy(&buf[..n]);
-                    let path = req.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("/");
+                    let path = req
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or("/");
                     let (ct, body) = if path.starts_with("/api/v1/book/download") {
                         (
                             "application/json",

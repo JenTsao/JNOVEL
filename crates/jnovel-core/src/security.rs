@@ -35,7 +35,9 @@ pub fn is_private_or_reserved_ip(ip: IpAddr) -> bool {
                 || v6.is_multicast()
                 || v6.is_unique_local()
                 || v6.is_unicast_link_local()
-                || v6.to_ipv4_mapped().is_some_and(|v4| is_private_or_reserved_ip(IpAddr::V4(v4)))
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| is_private_or_reserved_ip(IpAddr::V4(v4)))
         }
     }
 }
@@ -64,7 +66,10 @@ pub fn validate_outbound_url(raw: &str, allow_private_network: bool) -> Result<U
     }
 
     let host_lower = host.trim_matches(['[', ']']).to_ascii_lowercase();
-    if host_lower == "localhost" || host_lower.ends_with(".localhost") || host_lower.ends_with(".local") {
+    if host_lower == "localhost"
+        || host_lower.ends_with(".localhost")
+        || host_lower.ends_with(".local")
+    {
         return Err(SourceError::SecurityViolation(format!(
             "blocked loopback/local host '{host}'"
         )));
@@ -150,9 +155,7 @@ pub fn sanitize_zip_entry_path(dest_root: &Path, entry_name: &str) -> Result<Pat
 pub fn redact_sensitive(input: &str) -> String {
     let s = RE_AUTH_HEADER.replace_all(input, "$1: [REDACTED]");
     let s = RE_PROXY_CRED.replace_all(&s, "$1://$2:[REDACTED]@");
-    RE_SECRET_KV
-        .replace_all(&s, "$1=[REDACTED]")
-        .into_owned()
+    RE_SECRET_KV.replace_all(&s, "$1=[REDACTED]").into_owned()
 }
 
 #[cfg(test)]

@@ -100,7 +100,11 @@ fn build_container_xml() -> String {
     .to_string()
 }
 
-fn build_xhtml_page(title: &str, css_href: &str, body_fn: impl FnOnce(&mut Writer<Cursor<Vec<u8>>>) -> Result<(), SourceError>) -> Result<Vec<u8>, SourceError> {
+fn build_xhtml_page(
+    title: &str,
+    css_href: &str,
+    body_fn: impl FnOnce(&mut Writer<Cursor<Vec<u8>>>) -> Result<(), SourceError>,
+) -> Result<Vec<u8>, SourceError> {
     let mut w = Writer::new_with_indent(Cursor::new(Vec::new()), b' ', 2);
     w.write_event(Event::Decl(BytesDecl::new("1.0", Some("utf-8"), None)))
         .map_err(|e| SourceError::Serialization(e.to_string()))?;
@@ -269,7 +273,12 @@ pub fn export_epub3(
         // 5. Intro page
         let intro_xhtml = build_xhtml_page("书籍信息", "styles/main.css", |w| {
             write_xml_element_text(w, "h1", &[], &title)?;
-            write_xml_element_text(w, "p", &[("class", "meta-line")], &format!("作者：{author}"))?;
+            write_xml_element_text(
+                w,
+                "p",
+                &[("class", "meta-line")],
+                &format!("作者：{author}"),
+            )?;
             if !book.source_name.is_empty() {
                 write_xml_element_text(
                     w,
@@ -339,7 +348,8 @@ pub fn export_epub3(
                     }
                 });
 
-            let paragraphs = clean_chapter_to_paragraphs(&ch.content_xhtml, &norm_title, &opts.clean);
+            let paragraphs =
+                clean_chapter_to_paragraphs(&ch.content_xhtml, &norm_title, &opts.clean);
             let mut ch_img_hrefs = Vec::new();
             if opts.embed_images {
                 for raw_img in &ch.inline_images {
@@ -467,7 +477,12 @@ fn build_toc_ncx(uid: &str, title: &str, entries: &[NavEntry]) -> Result<Vec<u8>
 
     w.write_event(Event::Start(BytesStart::new("head")))
         .map_err(|e| SourceError::Serialization(e.to_string()))?;
-    for (name, content) in [("dtb:uid", uid), ("dtb:depth", "1"), ("dtb:totalPageCount", "0"), ("dtb:maxPageNumber", "0")] {
+    for (name, content) in [
+        ("dtb:uid", uid),
+        ("dtb:depth", "1"),
+        ("dtb:totalPageCount", "0"),
+        ("dtb:maxPageNumber", "0"),
+    ] {
         let mut meta = BytesStart::new("meta");
         meta.push_attribute(("name", name));
         meta.push_attribute(("content", content));
@@ -541,7 +556,12 @@ fn build_content_opf(
     if !intro.trim().is_empty() {
         write_xml_element_text(&mut w, "dc:description", &[], intro.trim())?;
     }
-    write_xml_element_text(&mut w, "meta", &[("property", "dcterms:modified")], "2026-01-01T00:00:00Z")?;
+    write_xml_element_text(
+        &mut w,
+        "meta",
+        &[("property", "dcterms:modified")],
+        "2026-01-01T00:00:00Z",
+    )?;
     w.write_event(Event::End(BytesEnd::new("metadata")))
         .map_err(|e| SourceError::Serialization(e.to_string()))?;
 

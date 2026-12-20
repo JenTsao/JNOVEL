@@ -37,7 +37,20 @@ dotnet run --project desktop/src/Jnovel.App
 
 # 发布自包含 Windows x64 包到 dist/win-x64
 ./scripts/publish-win-x64.ps1
+
+# 本地复现 CI 全套检查（rustfmt / clippy / cargo test / dotnet format / dotnet test / NuGet 漏洞扫描）
+./scripts/ci-check.ps1
 ```
+
+## CI/CD 自动化（GitHub Actions）
+
+所有第三方 Action 均已锁定至完整 Commit SHA，默认最小权限（`contents: read`），所有动态变量经由 `env:` 传入以防脚本注入：
+
+- [ci.yml](.github/workflows/ci.yml)：`push`/`pull_request` 到 `main` 时执行 `rustfmt`、`clippy -D warnings`、`dotnet format --verify-no-changes`，并在 `windows-2022` / `ubuntu-24.04` / `macos-14` 三平台矩阵运行 Rust 与 .NET 集成测试（Linux 端同步校验 `csbindgen` 生成的 `NativeMethods.g.cs` 是否漂移）。
+- [release.yml](.github/workflows/release.yml)：推送 `vX.Y.Z` 标签（或手动 `workflow_dispatch`）时自动打包 `win-x64`（`.zip`）、`linux-x64`（`.tar.gz`）、`osx-arm64`（`.tar.gz`）与 `SHA256SUMS.txt` 并发布 GitHub Release。
+- [security.yml](.github/workflows/security.yml)：`cargo audit`、NuGet 传递依赖漏洞扫描与仓库卫生检查（禁止提交 `3apart/` 及参考仓库遥测/私有密钥字面量）。
+- [setup-toolchain](.github/actions/setup-toolchain/action.yml)：跨工作流复用的 Rust + .NET 9 + 缓存 Composite Action。
+- [dependabot.yml](.github/dependabot.yml)：每周自动分组检查 Cargo、NuGet 与 GitHub Actions 更新。
 
 ## 书源配置说明
 

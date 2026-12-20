@@ -65,7 +65,11 @@ impl TomatoSource {
 
     fn build_client(&self, ctx: &RequestCtx) -> Result<HttpClient, SourceError> {
         HttpClient::new(HttpClientConfig {
-            timeout_ms: if ctx.timeout_ms > 0 { ctx.timeout_ms } else { 15_000 },
+            timeout_ms: if ctx.timeout_ms > 0 {
+                ctx.timeout_ms
+            } else {
+                15_000
+            },
             max_retries: 3,
             retry_min_interval_ms: 400,
             retry_max_interval_ms: 2_500,
@@ -179,7 +183,11 @@ impl TomatoSource {
                         if let Some(id) = item
                             .get("itemId")
                             .or_else(|| item.get("item_id"))
-                            .and_then(|v| v.as_str().map(ToString::to_string).or_else(|| v.as_u64().map(|n| n.to_string())))
+                            .and_then(|v| {
+                                v.as_str()
+                                    .map(ToString::to_string)
+                                    .or_else(|| v.as_u64().map(|n| n.to_string()))
+                            })
                         {
                             let title = item
                                 .get("title")
@@ -267,7 +275,8 @@ impl NovelSource for TomatoSource {
     ) -> Result<Vec<SearchHit>, SourceError> {
         Err(SourceError::Unsupported {
             source_id: self.id().to_string(),
-            operation: "search (requires external api not bundled in open-source build)".to_string(),
+            operation: "search (requires external api not bundled in open-source build)"
+                .to_string(),
         })
     }
 
@@ -300,9 +309,9 @@ impl NovelSource for TomatoSource {
             .find_map(|v| Self::find_str_by_keys(v, &["abstract", "description", "intro"]))
             .or_else(|| select_text(&doc, "div.page-abstract-content p"))
             .unwrap_or_default();
-        let cover_url = embedded
-            .iter()
-            .find_map(|v| Self::find_str_by_keys(v, &["thumbUri", "thumbUrl", "image", "cover_url"]));
+        let cover_url = embedded.iter().find_map(|v| {
+            Self::find_str_by_keys(v, &["thumbUri", "thumbUrl", "image", "cover_url"])
+        });
 
         Ok(BookDetail {
             source_id: self.id().to_string(),
@@ -378,7 +387,8 @@ impl NovelSource for TomatoSource {
                 Ok(resp) => {
                     let Ok(json) = serde_json::from_str::<Value>(&resp.body) else {
                         self.mark_dead(base);
-                        last_err = SourceError::Network(format!("endpoint {base} returned non-JSON"));
+                        last_err =
+                            SourceError::Network(format!("endpoint {base} returned non-JSON"));
                         continue;
                     };
                     let payloads = parse_batch_payloads(&json);

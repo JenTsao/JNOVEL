@@ -1,0 +1,148 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build and upload artifacts without creating a GitHub Release'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+
+jobs:
+  package:
+    name: Package (${{ matrix.rid }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            rid: win-x64
+            native_lib: jnovel_ffi.dll
+            archive_ext: zip
+          - os: ubuntu-24.04
+            rid: linux-x64
+            native_lib: libjnovel_ffi.so
+            archive_ext: tar.gz
+          - os: macos-14
+            rid: osx-arm64
+            native_lib: libjnovel_ffi.dylib
+            archive_ext: tar.gz
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          enable-rust: 'true'
+          rust-cache-key: 'release-${{ matrix.rid }}'
+          enable-dotnet: 'true'
+
+      - name: Build jnovel-ffi (release)
+        run: cargo build -p jnovel-ffi --release
+
+      - name: Publish Jnovel.App (self-contained)
+        env:
+          TARGET_RID: ${{ matrix.rid }}
+        shell: bash
+        run: |
+          dotnet publish desktop/src/Jnovel.App/Jnovel.App.csproj \
+            -c Release \
+            -r "$TARGET_RID" \
+            --self-contained true \
+            -p:PublishSingleFile=false \
+            -o "dist/stage/$TARGET_RID"
+
+      - name: Bundle native library, config templates, and README
+        env:
+          TARGET_RID: ${{ matrix.rid }}
+          NATIVE_LIB: ${{ matrix.native_lib }}
+        shell: bash
+        run: |
+          cp "target/release/$NATIVE_LIB" "dist/stage/$TARGET_RID/$NATIVE_LIB"
+          cp -r config "dist/stage/$TARGET_RID/config"
+          cp README.md "dist/stage/$TARGET_RID/README.md"
+
+      - name: Create release archive & SHA-256 checksum
+        env:
+          TARGET_RID: ${{ matrix.rid }}
+          ARCHIVE_EXT: ${{ matrix.archive_ext }}
+          REF_NAME: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          SAFE_REF=$(printf '%s' "$REF_NAME" | tr -cd 'A-Za-z0-9._-')
+          if [ -z "$SAFE_REF" ]; then
+            SAFE_REF="dev"
+          fi
+          mkdir -p dist/out
+          ARCHIVE_NAME="jnovel-${SAFE_REF}-${TARGET_RID}.${ARCHIVE_EXT}"
+          if [ "$ARCHIVE_EXT" = "zip" ]; then
+            pwsh -NoProfile -Command "Compress-Archive -Path 'dist/stage/$TARGET_RID/*' -DestinationPath 'dist/out/$ARCHIVE_NAME' -Force"
+            (cd dist/out && sha256sum "$ARCHIVE_NAME" > "${ARCHIVE_NAME}.sha256")
+          else
+            tar -C "dist/stage/$TARGET_RID" -czf "dist/out/$ARCHIVE_NAME" .
+            if command -v sha256sum >/dev/null 2>&1; then
+              (cd dist/out && sha256sum "$ARCHIVE_NAME" > "${ARCHIVE_NAME}.sha256")
+            else
+              (cd dist/out && shasum -a 256 "$ARCHIVE_NAME" > "${ARCHIVE_NAME}.sha256")
+            fi
+          fi
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: jnovel-${{ matrix.rid }}
+          path: dist/out/*
+          retention-days: 14
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: package
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Merge SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd release-assets
+          cat ./*.sha256 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d266b0e65  # v2
+        with:
+          generate_release_notes: true
+          make_latest: true
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/*.zip
+            release-assets/*.tar.gz
+            release-assets/SHA256SUMS.txt

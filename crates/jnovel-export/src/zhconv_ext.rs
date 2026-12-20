@@ -33,7 +33,10 @@ mod tests {
     fn normalizes_underscore_bcp47_and_converts() {
         assert_eq!(parse_conversion_mode("zh_TW"), ChineseConversion::ZhTw);
         assert_eq!(parse_conversion_mode("zh-CN"), ChineseConversion::ZhHans);
-        assert_eq!(convert_chinese("繁體中文小說", ChineseConversion::ZhHans), "繁体中文小说");
+        assert_eq!(
+            convert_chinese("繁體中文小說", ChineseConversion::ZhHans),
+            "繁体中文小说"
+        );
         let tw = convert_chinese("软件开发测试", ChineseConversion::ZhTw);
         assert!(tw.contains("軟體") || tw.contains("開發") || tw.contains("測試"));
     }

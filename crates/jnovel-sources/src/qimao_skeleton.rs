@@ -52,8 +52,9 @@ impl QimaoSkeletonSource {
         if !self.configured() {
             return Err(SourceError::NotConfigured {
                 source_id: self.id().to_string(),
-                reason: "requires api_base_url, chapter_api_base_url, and decrypt_key_hex in config"
-                    .to_string(),
+                reason:
+                    "requires api_base_url, chapter_api_base_url, and decrypt_key_hex in config"
+                        .to_string(),
             });
         }
         Ok(())
@@ -61,7 +62,11 @@ impl QimaoSkeletonSource {
 
     fn build_client(&self, ctx: &RequestCtx) -> Result<HttpClient, SourceError> {
         HttpClient::new(HttpClientConfig {
-            timeout_ms: if ctx.timeout_ms > 0 { ctx.timeout_ms } else { 20_000 },
+            timeout_ms: if ctx.timeout_ms > 0 {
+                ctx.timeout_ms
+            } else {
+                20_000
+            },
             max_retries: 2,
             retry_min_interval_ms: 400,
             retry_max_interval_ms: 2_000,
@@ -97,16 +102,18 @@ impl QimaoSkeletonSource {
             .pointer("/data/url")
             .or_else(|| val.get("url"))
             .and_then(Value::as_str)
-            .ok_or_else(|| SourceError::Network("download response missing archive url".to_string()))?;
+            .ok_or_else(|| {
+                SourceError::Network("download response missing archive url".to_string())
+            })?;
 
         on_progress("download", 0, 1, 5.0);
-        let zip_bytes = client
-            .fetch_bytes(zip_url, 256 * 1024 * 1024, None)
-            .await?;
+        let zip_bytes = client.fetch_bytes(zip_url, 256 * 1024 * 1024, None).await?;
         on_progress("download", 1, 1, 40.0);
 
-        let decryptor =
-            Aes128CbcDecryptor::from_hex_key(&self.cfg.decrypt_key_hex, self.cfg.base64_encoded_payload)?;
+        let decryptor = Aes128CbcDecryptor::from_hex_key(
+            &self.cfg.decrypt_key_hex,
+            self.cfg.base64_encoded_payload,
+        )?;
         let extract_dir = work_dir.join("archive_extract");
         extract_and_decrypt_zip(
             &zip_bytes,
@@ -189,7 +196,11 @@ impl NovelSource for QimaoSkeletonSource {
             for item in arr {
                 let id = item
                     .get("id")
-                    .and_then(|v| v.as_str().map(ToString::to_string).or_else(|| v.as_u64().map(|n| n.to_string())))
+                    .and_then(|v| {
+                        v.as_str()
+                            .map(ToString::to_string)
+                            .or_else(|| v.as_u64().map(|n| n.to_string()))
+                    })
                     .unwrap_or_default();
                 let title = item
                     .get("title")
@@ -212,7 +223,10 @@ impl NovelSource for QimaoSkeletonSource {
                     latest_chapter: None,
                     status: None,
                     word_count: None,
-                    cover_url: item.get("image_link").and_then(Value::as_str).map(ToString::to_string),
+                    cover_url: item
+                        .get("image_link")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string),
                     url: None,
                     score: 0.0,
                 });
@@ -260,7 +274,10 @@ impl NovelSource for QimaoSkeletonSource {
             category: None,
             status: None,
             latest_chapter: None,
-            cover_url: data.get("image_link").and_then(Value::as_str).map(ToString::to_string),
+            cover_url: data
+                .get("image_link")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
             word_count: None,
         })
     }
@@ -291,7 +308,11 @@ impl NovelSource for QimaoSkeletonSource {
             for (idx, item) in arr.iter().enumerate() {
                 let id = item
                     .get("id")
-                    .and_then(|v| v.as_str().map(ToString::to_string).or_else(|| v.as_u64().map(|n| n.to_string())))
+                    .and_then(|v| {
+                        v.as_str()
+                            .map(ToString::to_string)
+                            .or_else(|| v.as_u64().map(|n| n.to_string()))
+                    })
                     .unwrap_or_default();
                 let title = item
                     .get("title")

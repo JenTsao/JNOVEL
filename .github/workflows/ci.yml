@@ -1,0 +1,119 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - '3apart/**'
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - '3apart/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+
+jobs:
+  rust-lint:
+    name: Rust Format & Clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          enable-rust: 'true'
+          rust-components: 'rustfmt,clippy'
+          rust-cache-key: 'rust-lint'
+          enable-dotnet: 'false'
+
+      - name: Check formatting (rustfmt)
+        run: cargo fmt --all -- --check
+
+      - name: Check lints (clippy)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  dotnet-lint:
+    name: .NET Format Check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          enable-rust: 'false'
+          enable-dotnet: 'true'
+
+      - name: Restore NuGet dependencies
+        run: dotnet restore desktop/Jnovel.sln
+
+      - name: Verify C# formatting
+        run: dotnet format desktop/Jnovel.sln --no-restore --verify-no-changes --exclude desktop/src/Jnovel.Interop/Generated
+
+  build-and-test:
+    name: Build & Test (${{ matrix.os }})
+    needs: [rust-lint, dotnet-lint]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04, macos-14]
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          enable-rust: 'true'
+          rust-cache-key: 'build-test'
+          enable-dotnet: 'true'
+
+      - name: Test Rust workspace
+        run: cargo test --workspace
+
+      - name: Build jnovel-ffi cdylib (debug)
+        run: cargo build -p jnovel-ffi
+
+      - name: Verify csbindgen bindings are up to date
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          git -c core.autocrlf=false diff --exit-code desktop/src/Jnovel.Interop/Generated/NativeMethods.g.cs || {
+            echo "NativeMethods.g.cs is out of sync with crates/jnovel-ffi/src/lib.rs. Run cargo build -p jnovel-ffi and commit the generated file." >&2
+            exit 1
+          }
+
+      - name: Restore .NET solution
+        run: dotnet restore desktop/Jnovel.sln
+
+      - name: Build .NET solution (Debug)
+        run: dotnet build desktop/Jnovel.sln -c Debug --no-restore
+
+      - name: Run .NET & FFI integration tests
+        run: dotnet test desktop/Jnovel.sln -c Debug --no-build --verbosity normal --logger "trx;LogFileName=test-results.trx"
+
+      - name: Upload test results on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: test-results-${{ matrix.os }}
+          path: desktop/**/TestResults/*.trx
+          retention-days: 7
+          if-no-files-found: ignore

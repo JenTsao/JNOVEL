@@ -1,0 +1,98 @@
+name: Security & Hygiene
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '0 2 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+
+jobs:
+  rust-audit:
+    name: Cargo Security Audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998  # v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  dotnet-audit:
+    name: NuGet Vulnerability Audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          enable-rust: 'false'
+          enable-dotnet: 'true'
+
+      - name: Restore NuGet dependencies
+        run: dotnet restore desktop/Jnovel.sln
+
+      - name: Fail on vulnerable NuGet packages
+        shell: bash
+        run: |
+          dotnet list desktop/Jnovel.sln package --vulnerable --include-transitive --format json > nuget-audit.json
+          python3 - <<'PY'
+          import json, sys
+          with open("nuget-audit.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          vulns = []
+          for proj in data.get("projects", []):
+              for fw in proj.get("frameworks", []):
+                  for section in ("topLevelPackages", "transitivePackages"):
+                      for pkg in fw.get(section, []):
+                          for v in pkg.get("vulnerabilities", []):
+                              vulns.append((proj.get("path"), pkg.get("id"), pkg.get("resolvedVersion"), v.get("severity"), v.get("advisoryurl")))
+          if vulns:
+              print("Vulnerable NuGet packages detected:", file=sys.stderr)
+              for item in vulns:
+                  print(f"  - {item}", file=sys.stderr)
+              sys.exit(1)
+          print("No vulnerable NuGet packages found.")
+          PY
+
+  repo-hygiene:
+    name: Repository & License Hygiene
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      - name: Verify reference repos are never committed
+        shell: bash
+        run: |
+          if [ -n "$(git ls-files 3apart/)" ]; then
+            echo "ERROR: Reference repositories under 3apart/ must not be committed." >&2
+            exit 1
+          fi
+          echo "OK: 3apart/ is not tracked."
+
+      - name: Verify no known private signing keys or telemetry endpoints leaked
+        shell: bash
+        run: |
+          if git grep -nE 'sonovel-d1\.hello-pcdd\.workers\.dev|d3dGiJc651gSQ8w1|32343263636238323330643730396531' -- ':!.github/workflows/security.yml'; then
+            echo "ERROR: Prohibited reference telemetry endpoint or private key literal found." >&2
+            exit 1
+          fi
+          echo "OK: No prohibited literals found."

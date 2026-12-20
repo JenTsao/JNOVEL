@@ -109,7 +109,8 @@ mod tests {
 
     #[test]
     fn decodes_gbk_meta_charset_without_http_header() {
-        let html = r#"<html><head><meta charset="gbk"></head><body><h1>玄幻小说搜索</h1></body></html>"#;
+        let html =
+            r#"<html><head><meta charset="gbk"></head><body><h1>玄幻小说搜索</h1></body></html>"#;
         let (gbk_bytes, _, _) = GBK.encode(html);
         let (decoded, enc) = decode_html_bytes(&gbk_bytes, None, None);
         assert!(decoded.contains("玄幻小说搜索"));

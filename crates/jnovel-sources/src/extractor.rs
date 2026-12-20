@@ -18,8 +18,14 @@ static RE_XPATH_SIMPLE: LazyLock<Regex> = LazyLock::new(|| {
 pub enum TransformStep {
     Js(String),
     Base64Decode,
-    RegexReplace { pattern: String, replacement: String },
-    Replace { from: String, to: String },
+    RegexReplace {
+        pattern: String,
+        replacement: String,
+    },
+    Replace {
+        from: String,
+        to: String,
+    },
     Trim,
 }
 
@@ -255,9 +261,7 @@ pub fn extract_from_doc(
     base_url: Option<&str>,
 ) -> Result<String, SourceError> {
     let parsed = parse_expr(expr);
-    let raw = if parsed.selector.is_empty() {
-        doc.html()
-    } else if parsed.selector.eq_ignore_ascii_case("html") {
+    let raw = if parsed.selector.is_empty() || parsed.selector.eq_ignore_ascii_case("html") {
         doc.html()
     } else {
         let sel = Selector::parse(&parsed.selector).map_err(|e| {
@@ -330,7 +334,12 @@ mod tests {
             "你好"
         );
         assert_eq!(
-            extract_from_doc(&doc, "//a[@class='link']/@href", Some("https://example.com")).unwrap(),
+            extract_from_doc(
+                &doc,
+                "//a[@class='link']/@href",
+                Some("https://example.com")
+            )
+            .unwrap(),
             "https://example.com/book/99/"
         );
     }

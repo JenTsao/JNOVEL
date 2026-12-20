@@ -28,7 +28,11 @@ pub struct RuleSource {
 }
 
 impl RuleSource {
-    pub fn new(rule: RuleDefinition, global_proxy: Option<String>, allow_private_network: bool) -> Self {
+    pub fn new(
+        rule: RuleDefinition,
+        global_proxy: Option<String>,
+        allow_private_network: bool,
+    ) -> Self {
         Self {
             rule,
             global_proxy,
@@ -84,7 +88,10 @@ impl RuleSource {
             }
             return self.rule.toc.url.clone();
         }
-        book_ref.url.clone().unwrap_or_else(|| book_ref.book_id.clone())
+        book_ref
+            .url
+            .clone()
+            .unwrap_or_else(|| book_ref.book_id.clone())
     }
 
     fn build_search_form(&self, query: &str) -> Vec<(String, String)> {
@@ -179,7 +186,8 @@ impl NovelSource for RuleSource {
         } else {
             Method::GET
         };
-        let encoded_query: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+        let encoded_query: String =
+            url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
         let initial_url = if method == Method::GET && self.rule.search.url.contains("%s") {
             self.rule.search.url.replace("%s", &encoded_query)
         } else {
@@ -239,7 +247,8 @@ impl NovelSource for RuleSource {
                 Html::parse_document(&list_html)
             };
 
-            let row_selector = if list_expr.transforms.is_empty() && !list_expr.selector.is_empty() {
+            let row_selector = if list_expr.transforms.is_empty() && !list_expr.selector.is_empty()
+            {
                 Selector::parse(&list_expr.selector).ok()
             } else {
                 None
@@ -248,8 +257,12 @@ impl NovelSource for RuleSource {
             let mut found_on_page = 0usize;
             if let Some(sel) = row_selector {
                 for row in parse_doc.select(&sel) {
-                    let title = extract_from_element(row, &self.rule.search.book_name, Some(&resp.final_url))
-                        .unwrap_or_default();
+                    let title = extract_from_element(
+                        row,
+                        &self.rule.search.book_name,
+                        Some(&resp.final_url),
+                    )
+                    .unwrap_or_default();
                     if title.is_empty() {
                         continue;
                     }
@@ -275,7 +288,8 @@ impl NovelSource for RuleSource {
                         if expr.trim().is_empty() {
                             None
                         } else {
-                            let v = extract_from_element(row, expr, Some(&resp.final_url)).unwrap_or_default();
+                            let v = extract_from_element(row, expr, Some(&resp.final_url))
+                                .unwrap_or_default();
                             if v.is_empty() { None } else { Some(v) }
                         }
                     };
@@ -293,7 +307,11 @@ impl NovelSource for RuleSource {
                         status: opt(&self.rule.search.status),
                         word_count: opt(&self.rule.search.word_count),
                         cover_url: opt(&self.rule.search.cover_url),
-                        url: if book_url.is_empty() { None } else { Some(book_url) },
+                        url: if book_url.is_empty() {
+                            None
+                        } else {
+                            Some(book_url)
+                        },
                         score: 0.0,
                     });
                     found_on_page += 1;
@@ -314,7 +332,10 @@ impl NovelSource for RuleSource {
                         title: og_title,
                         author: extract_og_meta(&parse_doc, "og:novel:author"),
                         category: non_empty(extract_og_meta(&parse_doc, "og:novel:category")),
-                        latest_chapter: non_empty(extract_og_meta(&parse_doc, "og:novel:latest_chapter_name")),
+                        latest_chapter: non_empty(extract_og_meta(
+                            &parse_doc,
+                            "og:novel:latest_chapter_name",
+                        )),
                         status: non_empty(extract_og_meta(&parse_doc, "og:novel:status")),
                         word_count: None,
                         cover_url: non_empty(extract_og_meta(&parse_doc, "og:image")),
@@ -327,8 +348,8 @@ impl NovelSource for RuleSource {
 
             if !self.rule.search.next_page.trim().is_empty() {
                 let expr = ensure_href_hint(&self.rule.search.next_page);
-                let next = extract_from_doc(&parse_doc, &expr, Some(&resp.final_url))
-                    .unwrap_or_default();
+                let next =
+                    extract_from_doc(&parse_doc, &expr, Some(&resp.final_url)).unwrap_or_default();
                 if !next.is_empty() && !visited.contains(&next) {
                     next_url = Some(resolve_abs_url(Some(&resp.final_url), &next));
                     current_method = Method::GET;
@@ -346,7 +367,10 @@ impl NovelSource for RuleSource {
         ctx: &RequestCtx,
     ) -> Result<BookDetail, SourceError> {
         let client = self.build_client(ctx)?;
-        let url = book_ref.url.clone().unwrap_or_else(|| book_ref.book_id.clone());
+        let url = book_ref
+            .url
+            .clone()
+            .unwrap_or_else(|| book_ref.book_id.clone());
         let resp = client
             .fetch_text(
                 Method::GET,
@@ -417,9 +441,8 @@ impl NovelSource for RuleSource {
     ) -> Result<Vec<ChapterRef>, SourceError> {
         let client = self.build_client(ctx)?;
         let initial_url = self.resolve_toc_url(book_ref);
-        let item_sel = Selector::parse(&parse_expr(&self.rule.toc.item).selector).map_err(|e| {
-            SourceError::InvalidInput(format!("invalid toc.item selector: {e:?}"))
-        })?;
+        let item_sel = Selector::parse(&parse_expr(&self.rule.toc.item).selector)
+            .map_err(|e| SourceError::InvalidInput(format!("invalid toc.item selector: {e:?}")))?;
 
         let mut chapters: Vec<ChapterRef> = Vec::new();
         let mut seen_urls = HashSet::new();
@@ -576,8 +599,7 @@ impl NovelSource for RuleSource {
                 } else {
                     self.rule.chapter.content.clone()
                 };
-                let page_html =
-                    extract_from_doc(&doc, &content_expr, Some(&resp.final_url))?;
+                let page_html = extract_from_doc(&doc, &content_expr, Some(&resp.final_url))?;
                 if !page_html.trim().is_empty() {
                     combined_html.push_str(&page_html);
                     combined_html.push('\n');
@@ -595,8 +617,8 @@ impl NovelSource for RuleSource {
                 }
                 if candidate_next.is_empty() && !self.rule.chapter.next_page.trim().is_empty() {
                     let expr = ensure_href_hint(&self.rule.chapter.next_page);
-                    candidate_next = extract_from_doc(&doc, &expr, Some(&resp.final_url))
-                        .unwrap_or_default();
+                    candidate_next =
+                        extract_from_doc(&doc, &expr, Some(&resp.final_url)).unwrap_or_default();
                 }
 
                 if !candidate_next.is_empty() {
@@ -643,8 +665,8 @@ pub async fn aggregated_search(
         let timeout_ms = ctx.timeout_ms.max(10_000);
         futs.push(async move {
             let sid = s.id().to_string();
-            let res = tokio::time::timeout(Duration::from_millis(timeout_ms), s.search(&q, &o, &c))
-                .await;
+            let res =
+                tokio::time::timeout(Duration::from_millis(timeout_ms), s.search(&q, &o, &c)).await;
             match res {
                 Ok(Ok(hits)) => Ok(hits),
                 Ok(Err(err)) => Err((sid, err.to_string())),

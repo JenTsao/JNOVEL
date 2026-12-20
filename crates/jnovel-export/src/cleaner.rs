@@ -19,7 +19,11 @@ impl Default for CleanOptions {
     fn default() -> Self {
         Self {
             filter_text_regex: None,
-            filter_tags_css: vec!["script".to_string(), "style".to_string(), "noscript".to_string()],
+            filter_tags_css: vec![
+                "script".to_string(),
+                "style".to_string(),
+                "noscript".to_string(),
+            ],
             normalize_title: true,
         }
     }
@@ -151,7 +155,12 @@ pub fn clean_chapter_to_paragraphs(
     let fragment = Html::parse_fragment(raw_html);
     let mut buf = String::new();
     let mut raw_lines = Vec::new();
-    walk_element(fragment.root_element(), &skip_selectors, &mut buf, &mut raw_lines);
+    walk_element(
+        fragment.root_element(),
+        &skip_selectors,
+        &mut buf,
+        &mut raw_lines,
+    );
     flush_line(&mut buf, &mut raw_lines);
 
     let filter_re = opts
@@ -160,9 +169,7 @@ pub fn clean_chapter_to_paragraphs(
         .filter(|s| !s.trim().is_empty())
         .and_then(|pat| Regex::new(pat).ok());
 
-    let norm_title = chapter_title
-        .trim()
-        .replace([' ', '\u{3000}', '\t'], "");
+    let norm_title = chapter_title.trim().replace([' ', '\u{3000}', '\t'], "");
 
     let mut paragraphs = Vec::with_capacity(raw_lines.len());
     for (idx, line) in raw_lines.into_iter().enumerate() {
@@ -220,6 +227,9 @@ mod tests {
     #[test]
     fn normalizes_numeric_chapter_title() {
         assert_eq!(normalize_chapter_title("1.序章"), "第1章 序章");
-        assert_eq!(normalize_chapter_title("第12章 已有前缀"), "第12章 已有前缀");
+        assert_eq!(
+            normalize_chapter_title("第12章 已有前缀"),
+            "第12章 已有前缀"
+        );
     }
 }

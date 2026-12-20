@@ -93,12 +93,22 @@ async fn fetch_batch_with_bisect(
                 return (Vec::new(), vec![(chapters[0].clone(), err.to_string())]);
             }
             let mid = chapters.len() / 2;
-            let (mut ok_left, mut err_left) =
-                Box::pin(fetch_batch_with_bisect(source, book, &chapters[..mid], ctx, cancel))
-                    .await;
-            let (ok_right, err_right) =
-                Box::pin(fetch_batch_with_bisect(source, book, &chapters[mid..], ctx, cancel))
-                    .await;
+            let (mut ok_left, mut err_left) = Box::pin(fetch_batch_with_bisect(
+                source,
+                book,
+                &chapters[..mid],
+                ctx,
+                cancel,
+            ))
+            .await;
+            let (ok_right, err_right) = Box::pin(fetch_batch_with_bisect(
+                source,
+                book,
+                &chapters[mid..],
+                ctx,
+                cancel,
+            ))
+            .await;
             ok_left.extend(ok_right);
             err_left.extend(err_right);
             (ok_left, err_left)
@@ -106,6 +116,7 @@ async fn fetch_batch_with_bisect(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run_per_chapter_pipeline<F>(
     source: Arc<dyn NovelSource>,
     book: &BookRef,
@@ -161,7 +172,10 @@ where
         let max_ms = cfg.max_interval_ms;
 
         join_set.spawn(async move {
-            let _permit = sem.acquire_owned().await.map_err(|_| SourceError::Cancelled)?;
+            let _permit = sem
+                .acquire_owned()
+                .await
+                .map_err(|_| SourceError::Cancelled)?;
             if !pause_ctrl.wait_if_paused(&tok).await {
                 return Err(SourceError::Cancelled);
             }
@@ -284,13 +298,32 @@ mod tests {
         fn matches_url(&self, _url: &str) -> bool {
             false
         }
-        async fn search(&self, _q: &str, _o: &SearchOptions, _c: &RequestCtx) -> Result<Vec<SearchHit>, SourceError> {
-            Err(SourceError::Unsupported { source_id: "flaky".into(), operation: "search".into() })
+        async fn search(
+            &self,
+            _q: &str,
+            _o: &SearchOptions,
+            _c: &RequestCtx,
+        ) -> Result<Vec<SearchHit>, SourceError> {
+            Err(SourceError::Unsupported {
+                source_id: "flaky".into(),
+                operation: "search".into(),
+            })
         }
-        async fn fetch_book_detail(&self, _b: &BookRef, _c: &RequestCtx) -> Result<BookDetail, SourceError> {
-            Err(SourceError::Unsupported { source_id: "flaky".into(), operation: "detail".into() })
+        async fn fetch_book_detail(
+            &self,
+            _b: &BookRef,
+            _c: &RequestCtx,
+        ) -> Result<BookDetail, SourceError> {
+            Err(SourceError::Unsupported {
+                source_id: "flaky".into(),
+                operation: "detail".into(),
+            })
         }
-        async fn fetch_toc(&self, _b: &BookRef, _c: &RequestCtx) -> Result<Vec<ChapterRef>, SourceError> {
+        async fn fetch_toc(
+            &self,
+            _b: &BookRef,
+            _c: &RequestCtx,
+        ) -> Result<Vec<ChapterRef>, SourceError> {
             Ok(Vec::new())
         }
         async fn fetch_chapters_batch(
@@ -323,10 +356,34 @@ mod tests {
             url: None,
         };
         let chapters = vec![
-            ChapterRef { id: "c1".into(), index: 0, title: "Ch1".into(), volume: None, url: None },
-            ChapterRef { id: "poison".into(), index: 1, title: "Ch2".into(), volume: None, url: None },
-            ChapterRef { id: "c3".into(), index: 2, title: "Ch3".into(), volume: None, url: None },
-            ChapterRef { id: "c4".into(), index: 3, title: "Ch4".into(), volume: None, url: None },
+            ChapterRef {
+                id: "c1".into(),
+                index: 0,
+                title: "Ch1".into(),
+                volume: None,
+                url: None,
+            },
+            ChapterRef {
+                id: "poison".into(),
+                index: 1,
+                title: "Ch2".into(),
+                volume: None,
+                url: None,
+            },
+            ChapterRef {
+                id: "c3".into(),
+                index: 2,
+                title: "Ch3".into(),
+                volume: None,
+                url: None,
+            },
+            ChapterRef {
+                id: "c4".into(),
+                index: 3,
+                title: "Ch4".into(),
+                volume: None,
+                url: None,
+            },
         ];
         let cfg = PipelineConfig {
             concurrency: 1,

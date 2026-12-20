@@ -20,7 +20,10 @@ fn build_book_header(book: &ExportBook, opts: &ExportOptions) -> String {
         out.push_str(&format!("来源：{}\n", book.source_name));
     }
     if let Some(status) = book.status.as_deref().filter(|s| !s.is_empty()) {
-        out.push_str(&format!("状态：{}\n", convert_chinese(status, opts.conversion)));
+        out.push_str(&format!(
+            "状态：{}\n",
+            convert_chinese(status, opts.conversion)
+        ));
     }
     if !intro.trim().is_empty() {
         out.push_str("\n简介：\n");

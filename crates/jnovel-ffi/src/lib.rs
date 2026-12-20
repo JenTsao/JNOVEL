@@ -93,7 +93,7 @@ pub extern "C" fn jnovel_api_version() -> u32 {
 /// - `event_cb`, if provided, must be thread-safe and must not re-enter `jnovel_invoke_json`
 ///   or block indefinitely.
 #[unsafe(no_mangle)]
-pub extern "C" fn jnovel_engine_create(
+pub unsafe extern "C" fn jnovel_engine_create(
     config_json: *const c_char,
     event_cb: Option<extern "C" fn(*const c_char, *mut c_void)>,
     user_data: *mut c_void,
@@ -150,7 +150,7 @@ pub extern "C" fn jnovel_engine_create(
 /// - `engine` must be a valid pointer returned by `jnovel_engine_create` and not yet destroyed.
 /// - `req_json` must be a valid NUL-terminated UTF-8 string.
 #[unsafe(no_mangle)]
-pub extern "C" fn jnovel_invoke_json(
+pub unsafe extern "C" fn jnovel_invoke_json(
     engine: *mut JnovelEngine,
     req_json: *const c_char,
 ) -> *mut c_char {
@@ -165,7 +165,9 @@ pub extern "C" fn jnovel_invoke_json(
         };
         let req: EngineRequest = match serde_json::from_str(&raw) {
             Ok(r) => r,
-            Err(e) => return EngineResponse::err("invalid_request", format!("bad request json: {e}")),
+            Err(e) => {
+                return EngineResponse::err("invalid_request", format!("bad request json: {e}"));
+            }
         };
         let engine_ref = unsafe { &*engine };
         engine_ref.state.dispatch(req)
@@ -185,7 +187,10 @@ pub extern "C" fn jnovel_invoke_json(
 /// - `engine` must be valid or null.
 /// - `task_id` must be a valid NUL-terminated UTF-8 string or null.
 #[unsafe(no_mangle)]
-pub extern "C" fn jnovel_cancel_task(engine: *mut JnovelEngine, task_id: *const c_char) -> i32 {
+pub unsafe extern "C" fn jnovel_cancel_task(
+    engine: *mut JnovelEngine,
+    task_id: *const c_char,
+) -> i32 {
     let result = catch_unwind(AssertUnwindSafe(|| {
         if engine.is_null() {
             return -1;
@@ -209,7 +214,7 @@ pub extern "C" fn jnovel_cancel_task(engine: *mut JnovelEngine, task_id: *const 
 /// # Safety
 /// - `ptr` must be null or a pointer returned by `jnovel_invoke_json` that has not been freed yet.
 #[unsafe(no_mangle)]
-pub extern "C" fn jnovel_string_free(ptr: *mut c_char) {
+pub unsafe extern "C" fn jnovel_string_free(ptr: *mut c_char) {
     if ptr.is_null() {
         return;
     }
@@ -224,7 +229,7 @@ pub extern "C" fn jnovel_string_free(ptr: *mut c_char) {
 /// # Safety
 /// - `engine` must be null or a pointer returned by `jnovel_engine_create` that has not been destroyed.
 #[unsafe(no_mangle)]
-pub extern "C" fn jnovel_engine_destroy(engine: *mut JnovelEngine) {
+pub unsafe extern "C" fn jnovel_engine_destroy(engine: *mut JnovelEngine) {
     if engine.is_null() {
         return;
     }
@@ -257,19 +262,24 @@ mod tests {
 
     fn invoke(engine: *mut JnovelEngine, payload: Value) -> Value {
         let c_req = CString::new(payload.to_string()).unwrap();
-        let ptr = jnovel_invoke_json(engine, c_req.as_ptr());
+        let ptr = unsafe { jnovel_invoke_json(engine, c_req.as_ptr()) };
         assert!(!ptr.is_null());
         let text = unsafe { CStr::from_ptr(ptr) }.to_str().unwrap().to_string();
-        jnovel_string_free(ptr);
+        unsafe { jnovel_string_free(ptr) };
         serde_json::from_str(&text).unwrap()
     }
 
     #[test]
     fn ffi_ping_sources_formats_config_and_null_safety() {
         assert_eq!(jnovel_api_version(), JNOVEL_API_VERSION);
-        jnovel_string_free(std::ptr::null_mut());
-        jnovel_engine_destroy(std::ptr::null_mut());
-        assert_eq!(jnovel_cancel_task(std::ptr::null_mut(), std::ptr::null()), -1);
+        unsafe {
+            jnovel_string_free(std::ptr::null_mut());
+            jnovel_engine_destroy(std::ptr::null_mut());
+            assert_eq!(
+                jnovel_cancel_task(std::ptr::null_mut(), std::ptr::null()),
+                -1
+            );
+        }
 
         let err_resp = invoke(std::ptr::null_mut(), json!({ "cmd": "ping" }));
         assert_eq!(err_resp["ok"], false);
@@ -282,7 +292,7 @@ mod tests {
             "max_concurrent_tasks": 3
         });
         let c_cfg = CString::new(cfg.to_string()).unwrap();
-        let engine = jnovel_engine_create(c_cfg.as_ptr(), None, std::ptr::null_mut());
+        let engine = unsafe { jnovel_engine_create(c_cfg.as_ptr(), None, std::ptr::null_mut()) };
         assert!(!engine.is_null());
 
         let ping = invoke(engine, json!({ "cmd": "ping" }));
@@ -315,7 +325,7 @@ mod tests {
         assert_eq!(logs["ok"], true);
         assert!(!logs["data"]["logs"].as_array().unwrap().is_empty());
 
-        jnovel_engine_destroy(engine);
+        unsafe { jnovel_engine_destroy(engine) };
     }
 
     #[test]
@@ -325,13 +335,16 @@ mod tests {
         });
         let capture_ptr = Box::into_raw(capture);
         let tmp = tempfile::tempdir().unwrap();
-        let c_cfg = CString::new(json!({ "data_dir": tmp.path().to_string_lossy() }).to_string()).unwrap();
+        let c_cfg =
+            CString::new(json!({ "data_dir": tmp.path().to_string_lossy() }).to_string()).unwrap();
 
-        let engine = jnovel_engine_create(
-            c_cfg.as_ptr(),
-            Some(capture_cb),
-            capture_ptr.cast::<c_void>(),
-        );
+        let engine = unsafe {
+            jnovel_engine_create(
+                c_cfg.as_ptr(),
+                Some(capture_cb),
+                capture_ptr.cast::<c_void>(),
+            )
+        };
         let start = invoke(
             engine,
             json!({ "cmd": "smoke_task", "steps": 3, "interval_ms": 15 }),
@@ -340,12 +353,9 @@ mod tests {
 
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         loop {
-            let done = unsafe { &*capture_ptr }
-                .events
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|e| matches!(e, EngineEvent::TaskCompleted { task_id: id, .. } if id == &task_id));
+            let done = unsafe { &*capture_ptr }.events.lock().unwrap().iter().any(
+                |e| matches!(e, EngineEvent::TaskCompleted { task_id: id, .. } if id == &task_id),
+            );
             if done {
                 break;
             }
@@ -353,8 +363,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(15));
         }
 
-        jnovel_engine_destroy(engine);
-        unsafe { drop(Box::from_raw(capture_ptr)) };
+        unsafe {
+            jnovel_engine_destroy(engine);
+            drop(Box::from_raw(capture_ptr));
+        }
     }
 
     #[test]
@@ -364,37 +376,42 @@ mod tests {
         });
         let capture_ptr = Box::into_raw(capture);
         let tmp = tempfile::tempdir().unwrap();
-        let c_cfg = CString::new(json!({ "data_dir": tmp.path().to_string_lossy() }).to_string()).unwrap();
+        let c_cfg =
+            CString::new(json!({ "data_dir": tmp.path().to_string_lossy() }).to_string()).unwrap();
 
-        let engine = jnovel_engine_create(
-            c_cfg.as_ptr(),
-            Some(capture_cb),
-            capture_ptr.cast::<c_void>(),
-        );
+        let engine = unsafe {
+            jnovel_engine_create(
+                c_cfg.as_ptr(),
+                Some(capture_cb),
+                capture_ptr.cast::<c_void>(),
+            )
+        };
         let start = invoke(
             engine,
             json!({ "cmd": "smoke_task", "steps": 20, "interval_ms": 80 }),
         );
         let task_id = start["data"]["task_id"].as_str().unwrap().to_string();
         let c_id = CString::new(task_id.clone()).unwrap();
-        assert_eq!(jnovel_cancel_task(engine, c_id.as_ptr()), 1);
+        assert_eq!(unsafe { jnovel_cancel_task(engine, c_id.as_ptr()) }, 1);
 
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         loop {
-            let cancelled = unsafe { &*capture_ptr }
-                .events
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|e| matches!(e, EngineEvent::TaskCancelled { task_id: id, .. } if id == &task_id));
+            let cancelled = unsafe { &*capture_ptr }.events.lock().unwrap().iter().any(
+                |e| matches!(e, EngineEvent::TaskCancelled { task_id: id, .. } if id == &task_id),
+            );
             if cancelled {
                 break;
             }
-            assert!(std::time::Instant::now() < deadline, "cancel event timed out");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cancel event timed out"
+            );
             std::thread::sleep(Duration::from_millis(15));
         }
 
-        jnovel_engine_destroy(engine);
-        unsafe { drop(Box::from_raw(capture_ptr)) };
+        unsafe {
+            jnovel_engine_destroy(engine);
+            drop(Box::from_raw(capture_ptr));
+        }
     }
 }

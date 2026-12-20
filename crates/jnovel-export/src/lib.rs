@@ -10,7 +10,10 @@ use std::path::{Path, PathBuf};
 use jnovel_core::SourceError;
 use serde::{Deserialize, Serialize};
 
-pub use cleaner::{CleanOptions, bounded_decode_entities, clean_chapter_to_paragraphs, clean_invisible_and_pua, normalize_chapter_title};
+pub use cleaner::{
+    CleanOptions, bounded_decode_entities, clean_chapter_to_paragraphs, clean_invisible_and_pua,
+    normalize_chapter_title,
+};
 pub use epub::export_epub3;
 pub use fs_name::{archive_existing_output, safe_fs_name, write_bytes_atomic};
 pub use images::{DetectedImageFormat, ImageAsset, prepare_image_asset, sniff_image_format};

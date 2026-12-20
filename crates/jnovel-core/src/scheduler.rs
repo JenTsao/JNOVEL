@@ -330,7 +330,7 @@ impl TaskManager {
             return Vec::new();
         };
         let mut items: Vec<TaskSnapshot> = guard.values().map(|t| t.snapshot.clone()).collect();
-        items.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
+        items.sort_by_key(|b| std::cmp::Reverse(b.created_at_ms));
         items
     }
 }

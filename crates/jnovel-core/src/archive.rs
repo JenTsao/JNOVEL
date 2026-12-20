@@ -43,9 +43,9 @@ impl Aes128CbcDecryptor {
     pub fn from_hex_key(key_hex: &str, base64_input: bool) -> Result<Self, SourceError> {
         let bytes = hex::decode(key_hex.trim())
             .map_err(|e| SourceError::Config(format!("invalid AES-128 key hex: {e}")))?;
-        let key: [u8; 16] = bytes
-            .try_into()
-            .map_err(|_| SourceError::Config("AES-128 key must be exactly 16 bytes (32 hex chars)".to_string()))?;
+        let key: [u8; 16] = bytes.try_into().map_err(|_| {
+            SourceError::Config("AES-128 key must be exactly 16 bytes (32 hex chars)".to_string())
+        })?;
         Ok(Self { key, base64_input })
     }
 }
@@ -173,7 +173,12 @@ where
             chapters.insert(stem.to_string(), text);
         }
         let pct = 50.0 + ((idx + 1) as f32 / file_count as f32) * 20.0;
-        on_progress("decrypt", (idx + 1) as u64, extracted_files.len() as u64, pct);
+        on_progress(
+            "decrypt",
+            (idx + 1) as u64,
+            extracted_files.len() as u64,
+            pct,
+        );
     }
 
     Ok(chapters)
@@ -207,8 +212,10 @@ mod tests {
         let mut cursor = Cursor::new(Vec::new());
         {
             let mut zw = zip::ZipWriter::new(&mut cursor);
-            zw.start_file("1001.txt", SimpleFileOptions::default()).unwrap();
-            zw.write_all(&make_encrypted_payload(&key, &iv, "第一章 起点")).unwrap();
+            zw.start_file("1001.txt", SimpleFileOptions::default())
+                .unwrap();
+            zw.write_all(&make_encrypted_payload(&key, &iv, "第一章 起点"))
+                .unwrap();
             zw.finish().unwrap();
         }
 
@@ -232,7 +239,8 @@ mod tests {
         let mut cursor = Cursor::new(Vec::new());
         {
             let mut zw = zip::ZipWriter::new(&mut cursor);
-            zw.start_file("../escape.txt", SimpleFileOptions::default()).unwrap();
+            zw.start_file("../escape.txt", SimpleFileOptions::default())
+                .unwrap();
             zw.write_all(b"evil").unwrap();
             zw.finish().unwrap();
         }

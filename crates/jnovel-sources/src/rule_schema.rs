@@ -25,7 +25,11 @@ impl CookieSpec {
         match self {
             Self::Raw(s) => {
                 let t = s.trim();
-                if t.is_empty() { None } else { Some(t.to_string()) }
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_string())
+                }
             }
             Self::Map(map) => {
                 if map.is_empty() {
@@ -37,7 +41,11 @@ impl CookieSpec {
                     .map(|(k, v)| format!("{k}={v}"))
                     .collect::<Vec<_>>()
                     .join("; ");
-                if joined.is_empty() { None } else { Some(joined) }
+                if joined.is_empty() {
+                    None
+                } else {
+                    Some(joined)
+                }
             }
         }
     }
@@ -373,7 +381,10 @@ pub fn load_rules_from_paths(
 
 fn collect_json_files(path: &Path, out: &mut Vec<std::path::PathBuf>) {
     if path.is_file() {
-        if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("json"))
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("json"))
         {
             out.push(path.to_path_buf());
         }

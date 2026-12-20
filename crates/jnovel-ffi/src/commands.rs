@@ -130,7 +130,7 @@ pub enum EngineRequest {
     FormatsList,
     ConfigGet,
     ConfigSet {
-        config: JnovelConfig,
+        config: Box<JnovelConfig>,
     },
     HistoryList {
         #[serde(default = "default_history_limit")]
@@ -320,13 +320,22 @@ impl EngineState {
                 let candidates: Vec<Arc<dyn NovelSource>> = match source_id.as_deref() {
                     Some(id) if !id.trim().is_empty() => match self.find_source(id) {
                         Some(s) => vec![s],
-                        None => return EngineResponse::err("source_not_found", format!("unknown source '{id}'")),
+                        None => {
+                            return EngineResponse::err(
+                                "source_not_found",
+                                format!("unknown source '{id}'"),
+                            );
+                        }
                     },
                     _ => self.all_sources(),
                 };
-                let (hits, errors) = self
-                    .runtime
-                    .block_on(aggregated_search(&candidates, &query, &opts, &ctx, filter_noise));
+                let (hits, errors) = self.runtime.block_on(aggregated_search(
+                    &candidates,
+                    &query,
+                    &opts,
+                    &ctx,
+                    filter_noise,
+                ));
                 let errs: Vec<Value> = errors
                     .into_iter()
                     .map(|(sid, msg)| json!({ "source_id": sid, "error": redact_sensitive(&msg) }))
@@ -339,7 +348,10 @@ impl EngineState {
                 url,
             } => {
                 let Some(src) = self.find_source(&source_id) else {
-                    return EngineResponse::err("source_not_found", format!("unknown source '{source_id}'"));
+                    return EngineResponse::err(
+                        "source_not_found",
+                        format!("unknown source '{source_id}'"),
+                    );
                 };
                 let cfg = self.current_config();
                 let ctx = self.request_ctx(&cfg);
@@ -348,7 +360,10 @@ impl EngineState {
                     book_id,
                     url,
                 };
-                match self.runtime.block_on(src.fetch_book_detail(&book_ref, &ctx)) {
+                match self
+                    .runtime
+                    .block_on(src.fetch_book_detail(&book_ref, &ctx))
+                {
                     Ok(detail) => EngineResponse::ok(json!({ "detail": detail })),
                     Err(e) => EngineResponse::err("source_error", e.to_string()),
                 }
@@ -359,7 +374,10 @@ impl EngineState {
                 url,
             } => {
                 let Some(src) = self.find_source(&source_id) else {
-                    return EngineResponse::err("source_not_found", format!("unknown source '{source_id}'"));
+                    return EngineResponse::err(
+                        "source_not_found",
+                        format!("unknown source '{source_id}'"),
+                    );
                 };
                 let cfg = self.current_config();
                 let ctx = self.request_ctx(&cfg);
@@ -387,7 +405,10 @@ impl EngineState {
                 archive_existing,
             } => {
                 if self.find_source(&source_id).is_none() {
-                    return EngineResponse::err("source_not_found", format!("unknown source '{source_id}'"));
+                    return EngineResponse::err(
+                        "source_not_found",
+                        format!("unknown source '{source_id}'"),
+                    );
                 }
                 let task_id = self.spawn_download_task(DownloadTaskArgs {
                     source_id,
@@ -497,7 +518,8 @@ impl EngineState {
                 ignore,
             } => {
                 let cfg = self.current_config();
-                let Ok(store) = BookCacheStore::open(Path::new(&cfg.data_dir), &source_id, &book_id)
+                let Ok(store) =
+                    BookCacheStore::open(Path::new(&cfg.data_dir), &source_id, &book_id)
                 else {
                     return EngineResponse::err("io_error", "failed to open cache store");
                 };
@@ -524,8 +546,16 @@ impl EngineState {
                 }
             }
             EngineRequest::SourcesList => {
-                let list: Vec<_> = self.all_sources().iter().map(|s| source_info(s.as_ref())).collect();
-                let warnings = self.rule_warnings.read().map(|g| g.clone()).unwrap_or_default();
+                let list: Vec<_> = self
+                    .all_sources()
+                    .iter()
+                    .map(|s| source_info(s.as_ref()))
+                    .collect();
+                let warnings = self
+                    .rule_warnings
+                    .read()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
                 EngineResponse::ok(json!({ "sources": list, "warnings": warnings }))
             }
             EngineRequest::SourcesTestLatency { source_id } => {
@@ -612,7 +642,9 @@ impl EngineState {
             EngineRequest::SourcesSaveRule { raw_json } => {
                 let rules = match parse_rules_json(&raw_json) {
                     Ok(r) if !r.is_empty() => r,
-                    Ok(_) => return EngineResponse::err("invalid_rule", "rule JSON array is empty"),
+                    Ok(_) => {
+                        return EngineResponse::err("invalid_rule", "rule JSON array is empty");
+                    }
                     Err(e) => return EngineResponse::err("invalid_rule", e.to_string()),
                 };
                 for r in &rules {
@@ -649,7 +681,11 @@ impl EngineState {
                     *g = cfg.clone();
                 }
                 let warnings = self.reload_sources(&cfg);
-                self.push_log("info", "jnovel_ffi::sources", &format!("saved {} rule(s)", saved_files.len()));
+                self.push_log(
+                    "info",
+                    "jnovel_ffi::sources",
+                    &format!("saved {} rule(s)", saved_files.len()),
+                );
                 EngineResponse::ok(json!({ "saved_files": saved_files, "warnings": warnings }))
             }
             EngineRequest::SourcesSetEnabled { source_id, enabled } => {
@@ -679,6 +715,7 @@ impl EngineState {
                 EngineResponse::ok(json!({ "config": cfg }))
             }
             EngineRequest::ConfigSet { config } => {
+                let config = *config;
                 let path = Self::config_path(&config);
                 if let Err(e) = save_config_atomic(&path, &config) {
                     return EngineResponse::err("config_error", e.to_string());
@@ -687,7 +724,11 @@ impl EngineState {
                     *g = config.clone();
                 }
                 let warnings = self.reload_sources(&config);
-                self.push_log("info", "jnovel_ffi::config", "configuration updated and sources reloaded");
+                self.push_log(
+                    "info",
+                    "jnovel_ffi::config",
+                    "configuration updated and sources reloaded",
+                );
                 EngineResponse::ok(json!({ "saved": true, "warnings": warnings }))
             }
             EngineRequest::HistoryList { limit } => {
@@ -706,7 +747,8 @@ impl EngineState {
                 EngineResponse::ok(json!({ "logs": entries }))
             }
             EngineRequest::SmokeTask { steps, interval_ms } => {
-                let task_id = self.spawn_smoke_task(steps.clamp(1, 50), interval_ms.clamp(10, 1000));
+                let task_id =
+                    self.spawn_smoke_task(steps.clamp(1, 50), interval_ms.clamp(10, 1000));
                 EngineResponse::ok(json!({ "task_id": task_id }))
             }
         }
@@ -714,7 +756,8 @@ impl EngineState {
 
     fn spawn_smoke_task(&self, steps: u64, interval_ms: u64) -> String {
         let (task_id, cancel, pause) =
-            self.tasks.allocate_task("smoke", "FFI 异步连通性自检", "system", "smoke");
+            self.tasks
+                .allocate_task("smoke", "FFI 异步连通性自检", "system", "smoke");
         let tasks = self.tasks.clone();
         let tid = task_id.clone();
 
@@ -759,7 +802,8 @@ impl EngineState {
     fn spawn_download_task(&self, args: DownloadTaskArgs) -> String {
         let label = format!("下载 {}:{}", args.source_id, args.book_id);
         let (task_id, cancel, pause) =
-            self.tasks.allocate_task("dl", label, &args.source_id, &args.book_id);
+            self.tasks
+                .allocate_task("dl", label, &args.source_id, &args.book_id);
         let cfg = self.current_config();
         let src_opt = self.find_source(&args.source_id);
         let tasks = self.tasks.clone();
@@ -781,17 +825,9 @@ impl EngineState {
                 return;
             };
 
-            let res = execute_download_and_export(
-                src,
-                &cfg,
-                &ctx,
-                &args,
-                &tid,
-                &tasks,
-                &cancel,
-                &pause,
-            )
-            .await;
+            let res =
+                execute_download_and_export(src, &cfg, &ctx, &args, &tid, &tasks, &cancel, &pause)
+                    .await;
 
             match res {
                 Ok((summary, out_path)) => tasks.mark_completed(&tid, &summary, Some(out_path)),
@@ -957,7 +993,10 @@ async fn execute_download_and_export(
         })
         .ok();
         match http {
-            Some(c) => c.fetch_bytes(cover_url, 10 * 1024 * 1024, Some(cancel)).await.ok(),
+            Some(c) => c
+                .fetch_bytes(cover_url, 10 * 1024 * 1024, Some(cancel))
+                .await
+                .ok(),
             None => None,
         }
     } else {
@@ -985,11 +1024,13 @@ async fn execute_download_and_export(
         }
     }
 
-    let format = args.format.unwrap_or_else(|| match cfg.export.default_format.as_str() {
-        "txt" => ExportFormat::Txt,
-        "chapter_txt" => ExportFormat::ChapterTxt,
-        _ => ExportFormat::Epub,
-    });
+    let format = args
+        .format
+        .unwrap_or(match cfg.export.default_format.as_str() {
+            "txt" => ExportFormat::Txt,
+            "chapter_txt" => ExportFormat::ChapterTxt,
+            _ => ExportFormat::Epub,
+        });
     let conversion = parse_conversion_mode(
         args.conversion
             .as_deref()
@@ -997,7 +1038,11 @@ async fn execute_download_and_export(
     );
     let clean = CleanOptions {
         filter_text_regex: None,
-        filter_tags_css: vec!["script".to_string(), "style".to_string(), "noscript".to_string()],
+        filter_tags_css: vec![
+            "script".to_string(),
+            "style".to_string(),
+            "noscript".to_string(),
+        ],
         normalize_title: true,
     };
     let opts = ExportOptions {
@@ -1057,9 +1102,7 @@ async fn execute_download_and_export(
         },
     );
 
-    let summary = format!(
-        "已导出 {fmt_str}（成功 {chapters_ok} 章，失败 {chapters_failed} 章）"
-    );
+    let summary = format!("已导出 {fmt_str}（成功 {chapters_ok} 章，失败 {chapters_failed} 章）");
     Ok((summary, out_path_str))
 }
 

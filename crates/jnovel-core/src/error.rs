@@ -6,7 +6,10 @@ pub enum SourceError {
     NotConfigured { source_id: String, reason: String },
 
     #[error("unsupported operation on source {source_id}: {operation}")]
-    Unsupported { source_id: String, operation: String },
+    Unsupported {
+        source_id: String,
+        operation: String,
+    },
 
     #[error("not yet implemented: {0}")]
     NotImplemented(&'static str),

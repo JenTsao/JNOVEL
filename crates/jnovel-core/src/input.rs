@@ -8,8 +8,9 @@ use crate::models::ParsedInput;
 static RE_NUMERIC_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d{3,20}$").unwrap());
 static RE_FANQIE_PAGE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"fanqienovel\.com/page/(\d+)").unwrap());
-static RE_FANQIE_SHORT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:fanqienovel\.com|changdunovel\.com)/t/[A-Za-z0-9_-]+").unwrap());
+static RE_FANQIE_SHORT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:fanqienovel\.com|changdunovel\.com)/t/[A-Za-z0-9_-]+").unwrap()
+});
 static RE_QIMAO_BOOK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:qimao\.com/shuku|app-share\.wtzw\.com/article-detail)/(\d+)").unwrap()
 });
@@ -130,7 +131,10 @@ mod tests {
 
     #[test]
     fn parses_all_input_forms() {
-        let rules = vec![("demo-rule".to_string(), "https://books.example.com".to_string())];
+        let rules = vec![(
+            "demo-rule".to_string(),
+            "https://books.example.com".to_string(),
+        )];
 
         assert_eq!(
             parse_smart_input("7123456789", &rules, true),
@@ -141,7 +145,11 @@ mod tests {
         );
 
         assert_eq!(
-            parse_smart_input("https://fanqienovel.com/page/7123456789?enter_from=x", &rules, false),
+            parse_smart_input(
+                "https://fanqienovel.com/page/7123456789?enter_from=x",
+                &rules,
+                false
+            ),
             ParsedInput::BookUrl {
                 source_id: "tomato".to_string(),
                 book_id: "7123456789".to_string(),
@@ -150,7 +158,11 @@ mod tests {
         );
 
         assert_eq!(
-            parse_smart_input("https://changdunovel.com/share?bookId=99887766", &rules, false),
+            parse_smart_input(
+                "https://changdunovel.com/share?bookId=99887766",
+                &rules,
+                false
+            ),
             ParsedInput::BookUrl {
                 source_id: "tomato".to_string(),
                 book_id: "99887766".to_string(),
@@ -196,6 +208,8 @@ mod tests {
     fn short_link_allowlist_blocks_arbitrary_domains() {
         assert!(is_allowed_short_link_host("https://fanqienovel.com/t/xyz"));
         assert!(!is_allowed_short_link_host("https://evil.example/t/xyz"));
-        assert!(!is_allowed_short_link_host("https://fanqienovel.com.evil.example/t/xyz"));
+        assert!(!is_allowed_short_link_host(
+            "https://fanqienovel.com.evil.example/t/xyz"
+        ));
     }
 }

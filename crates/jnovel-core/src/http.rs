@@ -1,7 +1,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use reqwest::header::{ACCEPT_LANGUAGE, COOKIE, HeaderMap, HeaderName, HeaderValue, REFERER, USER_AGENT};
+use reqwest::header::{
+    ACCEPT_LANGUAGE, COOKIE, HeaderMap, HeaderName, HeaderValue, REFERER, USER_AGENT,
+};
 use reqwest::{Client, Method, Proxy, Response};
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
@@ -95,7 +97,9 @@ impl HttpClient {
             return min_ms;
         }
         let span = max_ms - min_ms + 1;
-        let mixed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let mixed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         min_ms + (mixed % span)
     }
 
@@ -124,8 +128,10 @@ impl HttpClient {
             headers.insert(COOKIE, v);
         }
         for (k, v) in extra_headers {
-            if let (Ok(name), Ok(val)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v))
-            {
+            if let (Ok(name), Ok(val)) = (
+                HeaderName::from_bytes(k.as_bytes()),
+                HeaderValue::from_str(v),
+            ) {
                 headers.insert(name, val);
             }
         }
@@ -154,6 +160,7 @@ impl HttpClient {
         Ok(resp)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn fetch_text(
         &self,
         method: Method,
@@ -191,7 +198,8 @@ impl HttpClient {
                         decode_html_bytes(&bytes, explicit_encoding, ct.as_deref());
 
                     if status == 429 || status == 503 {
-                        last_err = SourceError::RateLimited(format!("HTTP {status} from {final_url}"));
+                        last_err =
+                            SourceError::RateLimited(format!("HTTP {status} from {final_url}"));
                     } else if status >= 400 {
                         last_err = SourceError::Network(format!("HTTP {status} from {final_url}"));
                         if status < 500 && status != 403 && status != 408 {
@@ -225,8 +233,15 @@ impl HttpClient {
             }
 
             if attempt + 1 < attempts {
-                let base = self.cfg.retry_min_interval_ms.saturating_mul(1u64 << attempt.min(4));
-                let capped = base.min(self.cfg.retry_max_interval_ms.max(self.cfg.retry_min_interval_ms));
+                let base = self
+                    .cfg
+                    .retry_min_interval_ms
+                    .saturating_mul(1u64 << attempt.min(4));
+                let capped = base.min(
+                    self.cfg
+                        .retry_max_interval_ms
+                        .max(self.cfg.retry_min_interval_ms),
+                );
                 let wait_ms = Self::jitter_delay_ms(
                     self.cfg.retry_min_interval_ms,
                     capped,
@@ -261,7 +276,9 @@ impl HttpClient {
         let resp = self.send_once(Method::GET, url, None, headers).await?;
         let status = resp.status();
         if !status.is_success() {
-            return Err(SourceError::Network(format!("HTTP {status} fetching {url}")));
+            return Err(SourceError::Network(format!(
+                "HTTP {status} fetching {url}"
+            )));
         }
         if let Some(len) = resp.content_length()
             && len as usize > max_bytes

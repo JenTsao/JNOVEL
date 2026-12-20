@@ -1,0 +1,54 @@
+name: Setup Jnovel Toolchain
+description: Install Rust and/or .NET 9 SDK with dependency caching for Jnovel CI/CD
+
+inputs:
+  enable-rust:
+    description: 'Install Rust stable toolchain and restore Cargo cache'
+    required: false
+    default: 'true'
+  rust-components:
+    description: 'Comma-separated Rust components (e.g. rustfmt,clippy)'
+    required: false
+    default: ''
+  rust-cache-key:
+    description: 'Shared cache key suffix for Swatinem/rust-cache'
+    required: false
+    default: 'ci'
+  enable-dotnet:
+    description: 'Install .NET SDK and restore NuGet cache'
+    required: false
+    default: 'true'
+  dotnet-version:
+    description: '.NET SDK version specification'
+    required: false
+    default: '9.0.x'
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust toolchain
+      if: inputs.enable-rust == 'true'
+      uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1  # stable
+      with:
+        components: ${{ inputs.rust-components }}
+
+    - name: Cache Rust build artifacts
+      if: inputs.enable-rust == 'true'
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+      with:
+        shared-key: ${{ inputs.rust-cache-key }}
+
+    - name: Install .NET SDK
+      if: inputs.enable-dotnet == 'true'
+      uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9  # v4
+      with:
+        dotnet-version: ${{ inputs.dotnet-version }}
+
+    - name: Cache NuGet packages
+      if: inputs.enable-dotnet == 'true'
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4
+      with:
+        path: ~/.nuget/packages
+        key: ${{ runner.os }}-nuget-${{ hashFiles('desktop/Directory.Packages.props', 'desktop/**/*.csproj') }}
+        restore-keys: |
+          ${{ runner.os }}-nuget-

@@ -109,7 +109,10 @@ mod tests {
 
     #[test]
     fn sanitizes_windows_illegal_chars_and_reserved_names() {
-        assert_eq!(safe_fs_name("a/b\\c:d*e?f\"g<h>i|j. ", 100), "a_b_c_d_e_f_g_h_i_j");
+        assert_eq!(
+            safe_fs_name("a/b\\c:d*e?f\"g<h>i|j. ", 100),
+            "a_b_c_d_e_f_g_h_i_j"
+        );
         assert_eq!(safe_fs_name("CON", 100), "_CON");
         assert_eq!(safe_fs_name("nul.txt", 100), "_nul.txt");
         assert_eq!(safe_fs_name("   ...  ", 100), "untitled");
