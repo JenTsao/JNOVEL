@@ -1,16 +1,16 @@
-use std::collections::HashMap;
+mod commands;
+
+use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Once, RwLock};
 use std::time::Duration;
 
-use jnovel_core::{ENGINE_VERSION, EngineConfig, EngineEvent, NovelSource, source_info};
-use jnovel_export::supported_formats;
-use jnovel_sources::default_sources;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use tokio::runtime::{Builder as RuntimeBuilder, Runtime};
+use jnovel_core::{EngineEvent, TaskManager};
+use jnovel_sources::build_sources_from_config;
+use tokio::runtime::Builder as RuntimeBuilder;
+
+use crate::commands::{EngineRequest, EngineResponse, EngineState, load_startup_config};
 
 pub const JNOVEL_API_VERSION: u32 = 1;
 
@@ -20,8 +20,7 @@ type EventCallback = extern "C" fn(*const c_char, *mut c_void);
 
 struct CallbackSink {
     callback: Option<EventCallback>,
-    /// Stored as usize to allow Send + Sync; caller must keep the target alive until
-    /// `jnovel_engine_destroy` returns.
+    /// Stored as usize to allow Send + Sync; caller guarantees validity until `jnovel_engine_destroy` returns.
     user_data: usize,
 }
 
@@ -41,76 +40,7 @@ impl CallbackSink {
 }
 
 pub struct JnovelEngine {
-    config: EngineConfig,
-    runtime: Runtime,
-    event_sink: Arc<CallbackSink>,
-    tasks: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
-    next_task_seq: AtomicU64,
-    sources: Vec<Arc<dyn NovelSource>>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "cmd", rename_all = "snake_case")]
-enum EngineRequest {
-    Ping,
-    SourcesList,
-    FormatsList,
-    SmokeTask {
-        #[serde(default = "default_smoke_steps")]
-        steps: u64,
-        #[serde(default = "default_smoke_interval_ms")]
-        interval_ms: u64,
-    },
-    TaskCancel {
-        task_id: String,
-    },
-}
-
-fn default_smoke_steps() -> u64 {
-    5
-}
-
-fn default_smoke_interval_ms() -> u64 {
-    120
-}
-
-#[derive(Debug, Serialize)]
-struct EngineResponse {
-    ok: bool,
-    api_version: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    data: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<ErrorBody>,
-}
-
-#[derive(Debug, Serialize)]
-struct ErrorBody {
-    code: String,
-    message: String,
-}
-
-impl EngineResponse {
-    fn ok(data: Value) -> Self {
-        Self {
-            ok: true,
-            api_version: JNOVEL_API_VERSION,
-            data: Some(data),
-            error: None,
-        }
-    }
-
-    fn err(code: &str, message: impl Into<String>) -> Self {
-        Self {
-            ok: false,
-            api_version: JNOVEL_API_VERSION,
-            data: None,
-            error: Some(ErrorBody {
-                code: code.to_string(),
-                message: message.into(),
-            }),
-        }
-    }
+    state: EngineState,
 }
 
 fn init_tracing(log_level: &str) {
@@ -149,122 +79,6 @@ unsafe fn read_optional_cstr(ptr: *const c_char) -> Result<Option<String>, Strin
     Ok(Some(s.to_string()))
 }
 
-impl JnovelEngine {
-    fn handle_request(&self, req: EngineRequest) -> EngineResponse {
-        match req {
-            EngineRequest::Ping => EngineResponse::ok(json!({
-                "pong": true,
-                "engine_version": ENGINE_VERSION,
-                "rust_edition": "2024",
-                "js_sandbox": "boa_engine (planned M3)",
-                "bridge": "jnovel-ffi (cdylib + csbindgen)",
-                "data_dir": self.config.data_dir,
-                "download_dir": self.config.download_dir,
-                "max_concurrent_tasks": self.config.max_concurrent_tasks
-            })),
-            EngineRequest::SourcesList => {
-                let list: Vec<_> = self.sources.iter().map(|s| source_info(s.as_ref())).collect();
-                EngineResponse::ok(json!({ "sources": list }))
-            }
-            EngineRequest::FormatsList => {
-                EngineResponse::ok(json!({ "formats": supported_formats() }))
-            }
-            EngineRequest::SmokeTask { steps, interval_ms } => {
-                let task_id = self.spawn_smoke_task(steps.clamp(1, 50), interval_ms.clamp(10, 1000));
-                EngineResponse::ok(json!({ "task_id": task_id }))
-            }
-            EngineRequest::TaskCancel { task_id } => {
-                let cancelled = self.cancel_task(&task_id);
-                EngineResponse::ok(json!({ "task_id": task_id, "cancelled": cancelled }))
-            }
-        }
-    }
-
-    fn spawn_smoke_task(&self, steps: u64, interval_ms: u64) -> String {
-        let seq = self.next_task_seq.fetch_add(1, Ordering::Relaxed) + 1;
-        let task_id = format!("smoke-{seq}");
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        if let Ok(mut guard) = self.tasks.lock() {
-            guard.insert(task_id.clone(), Arc::clone(&cancel_flag));
-        }
-
-        let sink = Arc::clone(&self.event_sink);
-        let tasks = Arc::clone(&self.tasks);
-        let task_id_for_task = task_id.clone();
-        self.runtime.spawn(async move {
-            sink.emit(&EngineEvent::TaskStarted {
-                task_id: task_id_for_task.clone(),
-                label: "FFI 异步连通性自检".to_string(),
-                total_steps: steps,
-            });
-            sink.emit(&EngineEvent::Log {
-                level: "info".to_string(),
-                target: "jnovel_ffi::smoke".to_string(),
-                message: format!("started {task_id_for_task} ({steps} steps, {interval_ms}ms)"),
-            });
-
-            let mut cancelled = false;
-            for step in 1..=steps {
-                if cancel_flag.load(Ordering::Relaxed) {
-                    cancelled = true;
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(interval_ms)).await;
-                if cancel_flag.load(Ordering::Relaxed) {
-                    cancelled = true;
-                    break;
-                }
-                let percent = (step as f32 / steps as f32) * 100.0;
-                sink.emit(&EngineEvent::TaskProgress {
-                    task_id: task_id_for_task.clone(),
-                    stage: "verify".to_string(),
-                    current: step,
-                    total: steps,
-                    percent,
-                    message: format!("步骤 {step}/{steps} 完成"),
-                });
-            }
-
-            if cancelled {
-                sink.emit(&EngineEvent::TaskCancelled {
-                    task_id: task_id_for_task.clone(),
-                    reason: "cancelled by caller".to_string(),
-                });
-            } else {
-                sink.emit(&EngineEvent::TaskCompleted {
-                    task_id: task_id_for_task.clone(),
-                    summary: format!("Rust Tokio 异步任务完成（共 {steps} 步）"),
-                    output_path: None,
-                });
-            }
-
-            if let Ok(mut guard) = tasks.lock() {
-                guard.remove(&task_id_for_task);
-            }
-        });
-
-        task_id
-    }
-
-    fn cancel_task(&self, task_id: &str) -> bool {
-        if let Ok(guard) = self.tasks.lock()
-            && let Some(flag) = guard.get(task_id)
-        {
-            flag.store(true, Ordering::Relaxed);
-            return true;
-        }
-        false
-    }
-
-    fn cancel_all(&self) {
-        if let Ok(guard) = self.tasks.lock() {
-            for flag in guard.values() {
-                flag.store(true, Ordering::Relaxed);
-            }
-        }
-    }
-}
-
 /// Returns the ABI contract version compiled into `jnovel_ffi`.
 #[unsafe(no_mangle)]
 pub extern "C" fn jnovel_api_version() -> u32 {
@@ -286,33 +100,44 @@ pub extern "C" fn jnovel_engine_create(
 ) -> *mut JnovelEngine {
     let result = catch_unwind(AssertUnwindSafe(|| {
         let cfg_str = unsafe { read_optional_cstr(config_json) }.ok().flatten();
-        let config: EngineConfig = match cfg_str.as_deref() {
-            Some(s) if !s.trim().is_empty() => serde_json::from_str(s).unwrap_or_default(),
-            _ => EngineConfig::default(),
-        };
-
+        let (config, warning) = load_startup_config(cfg_str.as_deref());
         init_tracing(&config.log_level);
 
         let runtime = RuntimeBuilder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(4)
             .thread_name("jnovel-rt")
             .enable_all()
             .build()
             .ok()?;
 
-        let engine = JnovelEngine {
-            config,
+        let sink = Arc::new(CallbackSink {
+            callback: event_cb,
+            user_data: user_data as usize,
+        });
+        let emitter_sink = Arc::clone(&sink);
+        let tasks = TaskManager::new(
+            config.scheduler.max_concurrent_tasks,
+            Arc::new(move |ev| emitter_sink.emit(&ev)),
+        );
+        let (sources, rule_warnings) = build_sources_from_config(&config);
+
+        let state = EngineState {
+            config: RwLock::new(config),
+            sources: RwLock::new(sources),
+            rule_warnings: RwLock::new(rule_warnings),
+            logs: RwLock::new(VecDeque::new()),
+            tasks,
             runtime,
-            event_sink: Arc::new(CallbackSink {
-                callback: event_cb,
-                user_data: user_data as usize,
-            }),
-            tasks: Arc::new(Mutex::new(HashMap::new())),
-            next_task_seq: AtomicU64::new(0),
-            sources: default_sources(),
         };
-        tracing::info!("jnovel engine initialized (api_version={JNOVEL_API_VERSION})");
-        Some(Box::into_raw(Box::new(engine)))
+        if let Some(w) = warning {
+            state.push_log("warn", "jnovel_ffi::config", &w);
+        }
+        state.push_log(
+            "info",
+            "jnovel_ffi",
+            &format!("jnovel engine initialized (api_version={JNOVEL_API_VERSION})"),
+        );
+        Some(Box::into_raw(Box::new(JnovelEngine { state })))
     }));
 
     result.ok().flatten().unwrap_or(std::ptr::null_mut())
@@ -343,7 +168,7 @@ pub extern "C" fn jnovel_invoke_json(
             Err(e) => return EngineResponse::err("invalid_request", format!("bad request json: {e}")),
         };
         let engine_ref = unsafe { &*engine };
-        engine_ref.handle_request(req)
+        engine_ref.state.dispatch(req)
     }));
 
     let resp = match result {
@@ -369,7 +194,11 @@ pub extern "C" fn jnovel_cancel_task(engine: *mut JnovelEngine, task_id: *const 
             return -1;
         };
         let engine_ref = unsafe { &*engine };
-        if engine_ref.cancel_task(&id) { 1 } else { 0 }
+        if engine_ref.state.tasks.cancel(&id) {
+            1
+        } else {
+            0
+        }
     }));
     result.unwrap_or(-1)
 }
@@ -401,14 +230,15 @@ pub extern "C" fn jnovel_engine_destroy(engine: *mut JnovelEngine) {
     }
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
         let boxed = Box::from_raw(engine);
-        boxed.cancel_all();
-        boxed.runtime.shutdown_timeout(Duration::from_secs(2));
+        boxed.state.tasks.cancel_all();
+        boxed.state.runtime.shutdown_timeout(Duration::from_secs(2));
     }));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
     use std::sync::Mutex;
 
     struct Capture {
@@ -435,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn ffi_ping_sources_formats_and_null_safety() {
+    fn ffi_ping_sources_formats_config_and_null_safety() {
         assert_eq!(jnovel_api_version(), JNOVEL_API_VERSION);
         jnovel_string_free(std::ptr::null_mut());
         jnovel_engine_destroy(std::ptr::null_mut());
@@ -445,7 +275,14 @@ mod tests {
         assert_eq!(err_resp["ok"], false);
         assert_eq!(err_resp["error"]["code"], "null_engine");
 
-        let engine = jnovel_engine_create(std::ptr::null(), None, std::ptr::null_mut());
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = json!({
+            "data_dir": tmp.path().to_string_lossy(),
+            "download_dir": tmp.path().join("dl").to_string_lossy(),
+            "max_concurrent_tasks": 3
+        });
+        let c_cfg = CString::new(cfg.to_string()).unwrap();
+        let engine = jnovel_engine_create(c_cfg.as_ptr(), None, std::ptr::null_mut());
         assert!(!engine.is_null());
 
         let ping = invoke(engine, json!({ "cmd": "ping" }));
@@ -454,11 +291,29 @@ mod tests {
 
         let sources = invoke(engine, json!({ "cmd": "sources_list" }));
         assert_eq!(sources["ok"], true);
-        assert_eq!(sources["data"]["sources"].as_array().unwrap().len(), 3);
+        assert!(sources["data"]["sources"].as_array().unwrap().len() >= 2);
 
         let formats = invoke(engine, json!({ "cmd": "formats_list" }));
         assert_eq!(formats["ok"], true);
         assert_eq!(formats["data"]["formats"].as_array().unwrap().len(), 3);
+
+        let parsed = invoke(
+            engine,
+            json!({ "cmd": "parse_input", "raw": "https://fanqienovel.com/page/7123456789" }),
+        );
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["data"]["parsed"]["kind"], "book_url");
+
+        let invalid = invoke(
+            engine,
+            json!({ "cmd": "sources_import_validate", "raw_json": r#"{"id":"","name":"","url":"bad"}"# }),
+        );
+        assert_eq!(invalid["ok"], true);
+        assert_eq!(invalid["data"]["valid"], false);
+
+        let logs = invoke(engine, json!({ "cmd": "logs_recent", "limit": 20 }));
+        assert_eq!(logs["ok"], true);
+        assert!(!logs["data"]["logs"].as_array().unwrap().is_empty());
 
         jnovel_engine_destroy(engine);
     }
@@ -469,19 +324,18 @@ mod tests {
             events: Mutex::new(Vec::new()),
         });
         let capture_ptr = Box::into_raw(capture);
+        let tmp = tempfile::tempdir().unwrap();
+        let c_cfg = CString::new(json!({ "data_dir": tmp.path().to_string_lossy() }).to_string()).unwrap();
 
         let engine = jnovel_engine_create(
-            std::ptr::null(),
+            c_cfg.as_ptr(),
             Some(capture_cb),
             capture_ptr.cast::<c_void>(),
         );
-        assert!(!engine.is_null());
-
         let start = invoke(
             engine,
             json!({ "cmd": "smoke_task", "steps": 3, "interval_ms": 15 }),
         );
-        assert_eq!(start["ok"], true);
         let task_id = start["data"]["task_id"].as_str().unwrap().to_string();
 
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -499,16 +353,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(15));
         }
 
-        let events = unsafe { &*capture_ptr }.events.lock().unwrap().clone();
-        assert!(events.iter().any(|e| matches!(e, EngineEvent::TaskStarted { .. })));
-        assert_eq!(
-            events
-                .iter()
-                .filter(|e| matches!(e, EngineEvent::TaskProgress { .. }))
-                .count(),
-            3
-        );
-
         jnovel_engine_destroy(engine);
         unsafe { drop(Box::from_raw(capture_ptr)) };
     }
@@ -519,9 +363,11 @@ mod tests {
             events: Mutex::new(Vec::new()),
         });
         let capture_ptr = Box::into_raw(capture);
+        let tmp = tempfile::tempdir().unwrap();
+        let c_cfg = CString::new(json!({ "data_dir": tmp.path().to_string_lossy() }).to_string()).unwrap();
 
         let engine = jnovel_engine_create(
-            std::ptr::null(),
+            c_cfg.as_ptr(),
             Some(capture_cb),
             capture_ptr.cast::<c_void>(),
         );

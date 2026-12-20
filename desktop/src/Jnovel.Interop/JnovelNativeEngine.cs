@@ -26,7 +26,7 @@ public sealed class JnovelNativeEngine : IJnovelEngine
 
     public ChannelReader<EngineEventDto> Events => _events.Reader;
 
-    private unsafe JnovelNativeEngine(EngineConfigDto? config)
+    private unsafe JnovelNativeEngine(JnovelConfigDto? config)
     {
         var nativeVersion = NativeMethods.jnovel_api_version();
         if (nativeVersion != ExpectedApiVersion)
@@ -74,32 +74,83 @@ public sealed class JnovelNativeEngine : IJnovelEngine
         _handle = new JnovelEngineHandle(rawPtr);
     }
 
-    public static JnovelNativeEngine Create(EngineConfigDto? config = null) => new(config);
+    public static JnovelNativeEngine Create(JnovelConfigDto? config = null) => new(config);
 
     public Task<PingResultDto> PingAsync(CancellationToken cancellationToken = default) =>
         InvokeAsync<PingResultDto>(new { cmd = "ping" }, cancellationToken);
 
-    public async Task<IReadOnlyList<SourceInfoDto>> GetSourcesAsync(CancellationToken cancellationToken = default)
+    public async Task<ParsedInputDto> ParseInputAsync(string raw, CancellationToken cancellationToken = default)
     {
-        var result = await InvokeAsync<SourcesListResultDto>(new { cmd = "sources_list" }, cancellationToken);
-        return result.Sources;
+        var res = await InvokeAsync<ParseInputResultDto>(new { cmd = "parse_input", raw }, cancellationToken);
+        return res.Parsed;
     }
 
-    public async Task<IReadOnlyList<ExportFormatInfoDto>> GetFormatsAsync(CancellationToken cancellationToken = default)
-    {
-        var result = await InvokeAsync<FormatsListResultDto>(new { cmd = "formats_list" }, cancellationToken);
-        return result.Formats;
-    }
+    public Task<SearchResultDto> SearchAsync(
+        string query,
+        int limit = 30,
+        bool filterNoise = true,
+        string? sourceId = null,
+        CancellationToken cancellationToken = default) =>
+        InvokeAsync<SearchResultDto>(
+            new { cmd = "search", query, limit, filter_noise = filterNoise, source_id = sourceId },
+            cancellationToken);
 
-    public async Task<string> StartSmokeTaskAsync(
-        ulong steps = 5,
-        ulong intervalMs = 150,
+    public async Task<BookDetailDto> GetBookDetailAsync(
+        string sourceId,
+        string bookId,
+        string? url = null,
         CancellationToken cancellationToken = default)
     {
-        var result = await InvokeAsync<SmokeTaskResultDto>(
-            new { cmd = "smoke_task", steps, interval_ms = intervalMs },
+        var res = await InvokeAsync<BookDetailResultDto>(
+            new { cmd = "book_detail", source_id = sourceId, book_id = bookId, url },
             cancellationToken);
-        return result.TaskId;
+        return res.Detail;
+    }
+
+    public async Task<IReadOnlyList<ChapterRefDto>> GetBookTocAsync(
+        string sourceId,
+        string bookId,
+        string? url = null,
+        CancellationToken cancellationToken = default)
+    {
+        var res = await InvokeAsync<BookTocResultDto>(
+            new { cmd = "book_toc", source_id = sourceId, book_id = bookId, url },
+            cancellationToken);
+        return res.Chapters;
+    }
+
+    public async Task<string> SubmitDownloadTaskAsync(
+        TaskSubmitRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        var res = await InvokeAsync<SmokeTaskResultDto>(new
+        {
+            cmd = "task_submit",
+            source_id = request.SourceId,
+            book_id = request.BookId,
+            url = request.Url,
+            format = request.Format,
+            conversion = request.Conversion,
+            txt_encoding = request.TxtEncoding,
+            output_dir = request.OutputDir,
+            mode = request.Mode,
+            range = request.Range,
+            embed_images = request.EmbedImages,
+            archive_existing = request.ArchiveExisting
+        }, cancellationToken);
+        return res.TaskId;
+    }
+
+    public async Task<bool> PauseTaskAsync(string taskId, CancellationToken cancellationToken = default)
+    {
+        var res = await InvokeAsync<JsonElement>(new { cmd = "task_pause", task_id = taskId }, cancellationToken);
+        return res.TryGetProperty("paused", out var p) && p.GetBoolean();
+    }
+
+    public async Task<bool> ResumeTaskAsync(string taskId, CancellationToken cancellationToken = default)
+    {
+        var res = await InvokeAsync<JsonElement>(new { cmd = "task_resume", task_id = taskId }, cancellationToken);
+        return res.TryGetProperty("resumed", out var r) && r.GetBoolean();
     }
 
     public unsafe bool CancelTask(string taskId)
@@ -127,6 +178,137 @@ public sealed class JnovelNativeEngine : IJnovelEngine
                 _handle.DangerousRelease();
             }
         }
+    }
+
+    public async Task<IReadOnlyList<TaskSnapshotDto>> GetTasksAsync(CancellationToken cancellationToken = default)
+    {
+        var res = await InvokeAsync<TaskListResultDto>(new { cmd = "task_list" }, cancellationToken);
+        return res.Tasks;
+    }
+
+    public async Task<IReadOnlyList<LibraryBookSummaryDto>> GetLibraryAsync(CancellationToken cancellationToken = default)
+    {
+        var res = await InvokeAsync<LibraryListResultDto>(new { cmd = "library_list" }, cancellationToken);
+        return res.Books;
+    }
+
+    public async Task<IReadOnlyList<LibraryUpdateItemDto>> CheckLibraryUpdatesAsync(
+        string? sourceId = null,
+        string? bookId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var res = await InvokeAsync<LibraryUpdatesResultDto>(
+            new { cmd = "library_check_updates", source_id = sourceId, book_id = bookId },
+            cancellationToken);
+        return res.Updates;
+    }
+
+    public async Task SetIgnoreUpdatesAsync(
+        string sourceId,
+        string bookId,
+        bool ignore,
+        CancellationToken cancellationToken = default)
+    {
+        await InvokeAsync<JsonElement>(
+            new { cmd = "library_set_ignore_updates", source_id = sourceId, book_id = bookId, ignore },
+            cancellationToken);
+    }
+
+    public async Task DeleteLibraryBookAsync(
+        string sourceId,
+        string bookId,
+        CancellationToken cancellationToken = default)
+    {
+        await InvokeAsync<JsonElement>(
+            new { cmd = "library_delete", source_id = sourceId, book_id = bookId },
+            cancellationToken);
+    }
+
+    public Task<SourcesListResultDto> GetSourcesResultAsync(CancellationToken cancellationToken = default) =>
+        InvokeAsync<SourcesListResultDto>(new { cmd = "sources_list" }, cancellationToken);
+
+    public async Task<IReadOnlyList<SourceInfoDto>> GetSourcesAsync(CancellationToken cancellationToken = default)
+    {
+        var res = await GetSourcesResultAsync(cancellationToken);
+        return res.Sources;
+    }
+
+    public async Task<IReadOnlyList<SourceLatencyResultDto>> TestSourceLatencyAsync(
+        string? sourceId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var res = await InvokeAsync<LatencyTestListDto>(
+            new { cmd = "sources_test_latency", source_id = sourceId },
+            cancellationToken);
+        return res.Results;
+    }
+
+    public Task<RuleValidateResultDto> ValidateRuleJsonAsync(
+        string rawJson,
+        CancellationToken cancellationToken = default) =>
+        InvokeAsync<RuleValidateResultDto>(
+            new { cmd = "sources_import_validate", raw_json = rawJson },
+            cancellationToken);
+
+    public Task<RuleSaveResultDto> SaveRuleJsonAsync(
+        string rawJson,
+        CancellationToken cancellationToken = default) =>
+        InvokeAsync<RuleSaveResultDto>(
+            new { cmd = "sources_save_rule", raw_json = rawJson },
+            cancellationToken);
+
+    public async Task SetSourceEnabledAsync(
+        string sourceId,
+        bool enabled,
+        CancellationToken cancellationToken = default)
+    {
+        await InvokeAsync<JsonElement>(
+            new { cmd = "sources_set_enabled", source_id = sourceId, enabled },
+            cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<ExportFormatInfoDto>> GetFormatsAsync(CancellationToken cancellationToken = default)
+    {
+        var result = await InvokeAsync<FormatsListResultDto>(new { cmd = "formats_list" }, cancellationToken);
+        return result.Formats;
+    }
+
+    public async Task<JnovelConfigDto> GetConfigAsync(CancellationToken cancellationToken = default)
+    {
+        var res = await InvokeAsync<ConfigGetResultDto>(new { cmd = "config_get" }, cancellationToken);
+        return res.Config;
+    }
+
+    public Task<ConfigSetResultDto> SaveConfigAsync(
+        JnovelConfigDto config,
+        CancellationToken cancellationToken = default) =>
+        InvokeAsync<ConfigSetResultDto>(new { cmd = "config_set", config }, cancellationToken);
+
+    public async Task<IReadOnlyList<HistoryEntryDto>> GetHistoryAsync(
+        int limit = 100,
+        CancellationToken cancellationToken = default)
+    {
+        var res = await InvokeAsync<HistoryListResultDto>(new { cmd = "history_list", limit }, cancellationToken);
+        return res.History;
+    }
+
+    public async Task<IReadOnlyList<LogEntryDto>> GetRecentLogsAsync(
+        int limit = 200,
+        CancellationToken cancellationToken = default)
+    {
+        var res = await InvokeAsync<LogsRecentResultDto>(new { cmd = "logs_recent", limit }, cancellationToken);
+        return res.Logs;
+    }
+
+    public async Task<string> StartSmokeTaskAsync(
+        ulong steps = 5,
+        ulong intervalMs = 150,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await InvokeAsync<SmokeTaskResultDto>(
+            new { cmd = "smoke_task", steps, interval_ms = intervalMs },
+            cancellationToken);
+        return result.TaskId;
     }
 
     private Task<T> InvokeAsync<T>(object request, CancellationToken cancellationToken)
@@ -229,8 +411,6 @@ public sealed class JnovelNativeEngine : IJnovelEngine
             return;
         }
 
-        // Destroy the native engine FIRST so Rust shuts down its Tokio runtime and stops
-        // firing callbacks before we release the GCHandle.
         _handle.Dispose();
         _events.Writer.TryComplete();
         if (_selfHandle.IsAllocated)

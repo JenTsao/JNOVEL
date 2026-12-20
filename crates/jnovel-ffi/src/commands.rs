@@ -1,0 +1,1089 @@
+use std::collections::VecDeque;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use jnovel_core::{
+    BookCacheStore, BookMetaRecord, BookRef, ChapterJournalEntry, ChapterStatus, DownloadMode,
+    DownloadRange, ENGINE_VERSION, EngineEvent, EventThrottle, HistoryEntry, HttpClient,
+    HttpClientConfig, JnovelConfig, NovelSource, PipelineConfig, RequestCtx, SearchOptions,
+    SourceError, TaskManager, apply_range, list_cached_books, load_config_with_recovery,
+    load_history, now_ms, parse_smart_input, record_history, redact_sensitive,
+    run_per_chapter_pipeline, save_config_atomic, source_info,
+};
+use jnovel_export::{
+    CleanOptions, ExportBook, ExportChapter, ExportFormat, ExportOptions, export_book,
+    parse_conversion_mode, supported_formats,
+};
+use jnovel_sources::{
+    QimaoSkeletonSource, aggregated_search, build_sources_from_config, parse_rules_json,
+    validate_rule,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::runtime::Runtime;
+
+use crate::JNOVEL_API_VERSION;
+
+const MAX_LOG_ENTRIES: usize = 500;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LogEntry {
+    pub timestamp_ms: u64,
+    pub level: String,
+    pub target: String,
+    pub message: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum EngineRequest {
+    Ping,
+    ParseInput {
+        raw: String,
+    },
+    Search {
+        query: String,
+        #[serde(default = "default_search_limit")]
+        limit: usize,
+        #[serde(default = "default_true")]
+        filter_noise: bool,
+        #[serde(default)]
+        source_id: Option<String>,
+    },
+    BookDetail {
+        source_id: String,
+        book_id: String,
+        #[serde(default)]
+        url: Option<String>,
+    },
+    BookToc {
+        source_id: String,
+        book_id: String,
+        #[serde(default)]
+        url: Option<String>,
+    },
+    TaskSubmit {
+        source_id: String,
+        book_id: String,
+        #[serde(default)]
+        url: Option<String>,
+        #[serde(default)]
+        format: Option<ExportFormat>,
+        #[serde(default)]
+        conversion: Option<String>,
+        #[serde(default)]
+        txt_encoding: Option<String>,
+        #[serde(default)]
+        output_dir: Option<String>,
+        #[serde(default)]
+        mode: DownloadMode,
+        #[serde(default)]
+        range: DownloadRange,
+        #[serde(default)]
+        embed_images: Option<bool>,
+        #[serde(default)]
+        archive_existing: Option<bool>,
+    },
+    TaskPause {
+        task_id: String,
+    },
+    TaskResume {
+        task_id: String,
+    },
+    TaskCancel {
+        task_id: String,
+    },
+    TaskList,
+    LibraryList,
+    LibraryCheckUpdates {
+        #[serde(default)]
+        source_id: Option<String>,
+        #[serde(default)]
+        book_id: Option<String>,
+    },
+    LibrarySetIgnoreUpdates {
+        source_id: String,
+        book_id: String,
+        ignore: bool,
+    },
+    LibraryDelete {
+        source_id: String,
+        book_id: String,
+    },
+    SourcesList,
+    SourcesTestLatency {
+        #[serde(default)]
+        source_id: Option<String>,
+    },
+    SourcesImportValidate {
+        raw_json: String,
+    },
+    SourcesSaveRule {
+        raw_json: String,
+    },
+    SourcesSetEnabled {
+        source_id: String,
+        enabled: bool,
+    },
+    FormatsList,
+    ConfigGet,
+    ConfigSet {
+        config: JnovelConfig,
+    },
+    HistoryList {
+        #[serde(default = "default_history_limit")]
+        limit: usize,
+    },
+    LogsRecent {
+        #[serde(default = "default_logs_limit")]
+        limit: usize,
+    },
+    SmokeTask {
+        #[serde(default = "default_smoke_steps")]
+        steps: u64,
+        #[serde(default = "default_smoke_interval_ms")]
+        interval_ms: u64,
+    },
+}
+
+fn default_search_limit() -> usize {
+    30
+}
+fn default_true() -> bool {
+    true
+}
+fn default_history_limit() -> usize {
+    100
+}
+fn default_logs_limit() -> usize {
+    200
+}
+fn default_smoke_steps() -> u64 {
+    5
+}
+fn default_smoke_interval_ms() -> u64 {
+    120
+}
+
+#[derive(Debug, Serialize)]
+pub struct EngineResponse {
+    pub ok: bool,
+    pub api_version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorBody>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ErrorBody {
+    pub code: String,
+    pub message: String,
+}
+
+impl EngineResponse {
+    pub fn ok(data: Value) -> Self {
+        Self {
+            ok: true,
+            api_version: JNOVEL_API_VERSION,
+            data: Some(data),
+            error: None,
+        }
+    }
+
+    pub fn err(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            api_version: JNOVEL_API_VERSION,
+            data: None,
+            error: Some(ErrorBody {
+                code: code.to_string(),
+                message: redact_sensitive(&message.into()),
+            }),
+        }
+    }
+}
+
+pub struct EngineState {
+    pub config: RwLock<JnovelConfig>,
+    pub sources: RwLock<Vec<Arc<dyn NovelSource>>>,
+    pub rule_warnings: RwLock<Vec<String>>,
+    pub logs: RwLock<VecDeque<LogEntry>>,
+    pub tasks: TaskManager,
+    pub runtime: Runtime,
+}
+
+impl EngineState {
+    pub fn push_log(&self, level: &str, target: &str, message: &str) {
+        let redacted = redact_sensitive(message);
+        if let Ok(mut guard) = self.logs.write() {
+            guard.push_back(LogEntry {
+                timestamp_ms: now_ms(),
+                level: level.to_string(),
+                target: target.to_string(),
+                message: redacted.clone(),
+            });
+            while guard.len() > MAX_LOG_ENTRIES {
+                guard.pop_front();
+            }
+        }
+        self.tasks.emit(EngineEvent::Log {
+            level: level.to_string(),
+            target: target.to_string(),
+            message: redacted,
+        });
+    }
+
+    pub fn config_path(cfg: &JnovelConfig) -> PathBuf {
+        Path::new(&cfg.data_dir).join("config.toml")
+    }
+
+    pub fn current_config(&self) -> JnovelConfig {
+        self.config.read().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    pub fn reload_sources(&self, cfg: &JnovelConfig) -> Vec<String> {
+        let (built, warnings) = build_sources_from_config(cfg);
+        if let Ok(mut s) = self.sources.write() {
+            *s = built;
+        }
+        if let Ok(mut w) = self.rule_warnings.write() {
+            *w = warnings.clone();
+        }
+        warnings
+    }
+
+    pub fn all_sources(&self) -> Vec<Arc<dyn NovelSource>> {
+        self.sources.read().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    pub fn find_source(&self, source_id: &str) -> Option<Arc<dyn NovelSource>> {
+        self.all_sources().into_iter().find(|s| s.id() == source_id)
+    }
+
+    fn request_ctx(&self, cfg: &JnovelConfig) -> RequestCtx {
+        RequestCtx {
+            timeout_ms: cfg.network.timeout_ms,
+            proxy_url: if cfg.network.proxy_url.trim().is_empty() {
+                None
+            } else {
+                Some(cfg.network.proxy_url.clone())
+            },
+            allow_private_network: cfg.network.allow_private_network,
+        }
+    }
+
+    pub fn dispatch(&self, req: EngineRequest) -> EngineResponse {
+        match req {
+            EngineRequest::Ping => {
+                let cfg = self.current_config();
+                let sources = self.all_sources();
+                EngineResponse::ok(json!({
+                    "pong": true,
+                    "engine_version": ENGINE_VERSION,
+                    "rust_edition": "2024",
+                    "js_sandbox": "boa_engine 0.22 (pure Rust)",
+                    "bridge": "jnovel-ffi (cdylib + csbindgen)",
+                    "data_dir": cfg.data_dir,
+                    "download_dir": cfg.download_dir,
+                    "max_concurrent_tasks": cfg.scheduler.max_concurrent_tasks,
+                    "source_count": sources.len()
+                }))
+            }
+            EngineRequest::ParseInput { raw } => {
+                let cfg = self.current_config();
+                let sources = self.all_sources();
+                let rule_prefixes: Vec<(String, String)> = sources
+                    .iter()
+                    .filter(|s| s.kind() == "rule_engine" && s.enabled())
+                    .map(|s| (s.id().to_string(), s.note().to_string()))
+                    .collect();
+                let qimao_enabled = sources
+                    .iter()
+                    .any(|s| s.id() == "qimao-skeleton" && s.enabled());
+                let parsed = parse_smart_input(&raw, &rule_prefixes, qimao_enabled);
+                EngineResponse::ok(json!({ "parsed": parsed }))
+            }
+            EngineRequest::Search {
+                query,
+                limit,
+                filter_noise,
+                source_id,
+            } => {
+                let cfg = self.current_config();
+                let ctx = self.request_ctx(&cfg);
+                let opts = SearchOptions {
+                    limit: limit.clamp(1, 100),
+                    page: 1,
+                };
+                let candidates: Vec<Arc<dyn NovelSource>> = match source_id.as_deref() {
+                    Some(id) if !id.trim().is_empty() => match self.find_source(id) {
+                        Some(s) => vec![s],
+                        None => return EngineResponse::err("source_not_found", format!("unknown source '{id}'")),
+                    },
+                    _ => self.all_sources(),
+                };
+                let (hits, errors) = self
+                    .runtime
+                    .block_on(aggregated_search(&candidates, &query, &opts, &ctx, filter_noise));
+                let errs: Vec<Value> = errors
+                    .into_iter()
+                    .map(|(sid, msg)| json!({ "source_id": sid, "error": redact_sensitive(&msg) }))
+                    .collect();
+                EngineResponse::ok(json!({ "hits": hits, "errors": errs }))
+            }
+            EngineRequest::BookDetail {
+                source_id,
+                book_id,
+                url,
+            } => {
+                let Some(src) = self.find_source(&source_id) else {
+                    return EngineResponse::err("source_not_found", format!("unknown source '{source_id}'"));
+                };
+                let cfg = self.current_config();
+                let ctx = self.request_ctx(&cfg);
+                let book_ref = BookRef {
+                    source_id,
+                    book_id,
+                    url,
+                };
+                match self.runtime.block_on(src.fetch_book_detail(&book_ref, &ctx)) {
+                    Ok(detail) => EngineResponse::ok(json!({ "detail": detail })),
+                    Err(e) => EngineResponse::err("source_error", e.to_string()),
+                }
+            }
+            EngineRequest::BookToc {
+                source_id,
+                book_id,
+                url,
+            } => {
+                let Some(src) = self.find_source(&source_id) else {
+                    return EngineResponse::err("source_not_found", format!("unknown source '{source_id}'"));
+                };
+                let cfg = self.current_config();
+                let ctx = self.request_ctx(&cfg);
+                let book_ref = BookRef {
+                    source_id,
+                    book_id,
+                    url,
+                };
+                match self.runtime.block_on(src.fetch_toc(&book_ref, &ctx)) {
+                    Ok(chapters) => EngineResponse::ok(json!({ "chapters": chapters })),
+                    Err(e) => EngineResponse::err("source_error", e.to_string()),
+                }
+            }
+            EngineRequest::TaskSubmit {
+                source_id,
+                book_id,
+                url,
+                format,
+                conversion,
+                txt_encoding,
+                output_dir,
+                mode,
+                range,
+                embed_images,
+                archive_existing,
+            } => {
+                if self.find_source(&source_id).is_none() {
+                    return EngineResponse::err("source_not_found", format!("unknown source '{source_id}'"));
+                }
+                let task_id = self.spawn_download_task(DownloadTaskArgs {
+                    source_id,
+                    book_id,
+                    url,
+                    format,
+                    conversion,
+                    txt_encoding,
+                    output_dir,
+                    mode,
+                    range,
+                    embed_images,
+                    archive_existing,
+                });
+                EngineResponse::ok(json!({ "task_id": task_id }))
+            }
+            EngineRequest::TaskPause { task_id } => {
+                let ok = self.tasks.pause(&task_id);
+                EngineResponse::ok(json!({ "task_id": task_id, "paused": ok }))
+            }
+            EngineRequest::TaskResume { task_id } => {
+                let ok = self.tasks.resume(&task_id);
+                EngineResponse::ok(json!({ "task_id": task_id, "resumed": ok }))
+            }
+            EngineRequest::TaskCancel { task_id } => {
+                let ok = self.tasks.cancel(&task_id);
+                EngineResponse::ok(json!({ "task_id": task_id, "cancelled": ok }))
+            }
+            EngineRequest::TaskList => EngineResponse::ok(json!({ "tasks": self.tasks.list() })),
+            EngineRequest::LibraryList => {
+                let cfg = self.current_config();
+                let books = list_cached_books(Path::new(&cfg.data_dir));
+                EngineResponse::ok(json!({ "books": books }))
+            }
+            EngineRequest::LibraryCheckUpdates { source_id, book_id } => {
+                let cfg = self.current_config();
+                let ctx = self.request_ctx(&cfg);
+                let books = list_cached_books(Path::new(&cfg.data_dir));
+                let mut results = Vec::new();
+                for book in books {
+                    if let Some(ref sid) = source_id
+                        && &book.source_id != sid
+                    {
+                        continue;
+                    }
+                    if let Some(ref bid) = book_id
+                        && &book.book_id != bid
+                    {
+                        continue;
+                    }
+                    if book.ignore_updates {
+                        continue;
+                    }
+                    let Some(src) = self.find_source(&book.source_id) else {
+                        results.push(json!({
+                            "source_id": book.source_id,
+                            "book_id": book.book_id,
+                            "title": book.title,
+                            "cached_ok": book.cached_ok,
+                            "remote_total": book.total_chapters,
+                            "has_update": false,
+                            "error": "source no longer registered"
+                        }));
+                        continue;
+                    };
+                    let bref = BookRef {
+                        source_id: book.source_id.clone(),
+                        book_id: book.book_id.clone(),
+                        url: if book.book_id.starts_with("http") {
+                            Some(book.book_id.clone())
+                        } else {
+                            None
+                        },
+                    };
+                    match self.runtime.block_on(src.fetch_toc(&bref, &ctx)) {
+                        Ok(toc) => {
+                            let remote_total = toc.len();
+                            let has_update = remote_total > book.total_chapters;
+                            results.push(json!({
+                                "source_id": book.source_id,
+                                "book_id": book.book_id,
+                                "title": book.title,
+                                "cached_ok": book.cached_ok,
+                                "remote_total": remote_total,
+                                "has_update": has_update,
+                                "error": Value::Null
+                            }));
+                        }
+                        Err(e) => {
+                            results.push(json!({
+                                "source_id": book.source_id,
+                                "book_id": book.book_id,
+                                "title": book.title,
+                                "cached_ok": book.cached_ok,
+                                "remote_total": book.total_chapters,
+                                "has_update": false,
+                                "error": redact_sensitive(&e.to_string())
+                            }));
+                        }
+                    }
+                }
+                EngineResponse::ok(json!({ "updates": results }))
+            }
+            EngineRequest::LibrarySetIgnoreUpdates {
+                source_id,
+                book_id,
+                ignore,
+            } => {
+                let cfg = self.current_config();
+                let Ok(store) = BookCacheStore::open(Path::new(&cfg.data_dir), &source_id, &book_id)
+                else {
+                    return EngineResponse::err("io_error", "failed to open cache store");
+                };
+                let Ok(snap) = store.load_snapshot() else {
+                    return EngineResponse::err("io_error", "failed to read cache metadata");
+                };
+                let Some(mut meta) = snap.meta else {
+                    return EngineResponse::err("not_found", "cached book metadata not found");
+                };
+                meta.ignore_updates = ignore;
+                meta.updated_at_ms = now_ms();
+                if let Err(e) = store.save_meta(&meta) {
+                    return EngineResponse::err("io_error", e.to_string());
+                }
+                EngineResponse::ok(json!({ "updated": true, "ignore_updates": ignore }))
+            }
+            EngineRequest::LibraryDelete { source_id, book_id } => {
+                let cfg = self.current_config();
+                match BookCacheStore::open(Path::new(&cfg.data_dir), &source_id, &book_id)
+                    .and_then(|s| s.remove_cache_dir())
+                {
+                    Ok(()) => EngineResponse::ok(json!({ "deleted": true })),
+                    Err(e) => EngineResponse::err("io_error", e.to_string()),
+                }
+            }
+            EngineRequest::SourcesList => {
+                let list: Vec<_> = self.all_sources().iter().map(|s| source_info(s.as_ref())).collect();
+                let warnings = self.rule_warnings.read().map(|g| g.clone()).unwrap_or_default();
+                EngineResponse::ok(json!({ "sources": list, "warnings": warnings }))
+            }
+            EngineRequest::SourcesTestLatency { source_id } => {
+                let cfg = self.current_config();
+                let ctx = self.request_ctx(&cfg);
+                let mut results = Vec::new();
+                for src in self.all_sources() {
+                    if let Some(ref only_id) = source_id
+                        && src.id() != only_id
+                    {
+                        continue;
+                    }
+                    let target_url = if src.kind() == "rule_engine" {
+                        src.note().to_string()
+                    } else if src.id() == "tomato" {
+                        "https://fanqienovel.com/".to_string()
+                    } else if !cfg.sources.qimao.api_base_url.trim().is_empty() {
+                        cfg.sources.qimao.api_base_url.clone()
+                    } else {
+                        results.push(json!({
+                            "source_id": src.id(),
+                            "ok": false,
+                            "latency_ms": Value::Null,
+                            "error": "not configured"
+                        }));
+                        continue;
+                    };
+                    let client = match HttpClient::new(HttpClientConfig {
+                        timeout_ms: 5_000,
+                        max_retries: 0,
+                        proxy_url: ctx.proxy_url.clone(),
+                        allow_private_network: cfg.network.allow_private_network,
+                        ..HttpClientConfig::default()
+                    }) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            results.push(json!({
+                                "source_id": src.id(),
+                                "ok": false,
+                                "latency_ms": Value::Null,
+                                "error": e.to_string()
+                            }));
+                            continue;
+                        }
+                    };
+                    match self.runtime.block_on(client.probe_latency_ms(&target_url)) {
+                        Ok(ms) => results.push(json!({
+                            "source_id": src.id(),
+                            "ok": true,
+                            "latency_ms": ms,
+                            "error": Value::Null
+                        })),
+                        Err(e) => results.push(json!({
+                            "source_id": src.id(),
+                            "ok": false,
+                            "latency_ms": Value::Null,
+                            "error": redact_sensitive(&e.to_string())
+                        })),
+                    }
+                }
+                EngineResponse::ok(json!({ "results": results }))
+            }
+            EngineRequest::SourcesImportValidate { raw_json } => {
+                match parse_rules_json(&raw_json) {
+                    Ok(rules) => {
+                        let checks: Vec<Value> = rules
+                            .iter()
+                            .map(|r| {
+                                let errors = validate_rule(r);
+                                json!({
+                                    "id": r.id,
+                                    "name": r.name,
+                                    "valid": errors.is_empty(),
+                                    "errors": errors
+                                })
+                            })
+                            .collect();
+                        let all_valid = checks.iter().all(|c| c["valid"] == true);
+                        EngineResponse::ok(json!({ "valid": all_valid, "rules": checks }))
+                    }
+                    Err(e) => EngineResponse::err("invalid_rule", e.to_string()),
+                }
+            }
+            EngineRequest::SourcesSaveRule { raw_json } => {
+                let rules = match parse_rules_json(&raw_json) {
+                    Ok(r) if !r.is_empty() => r,
+                    Ok(_) => return EngineResponse::err("invalid_rule", "rule JSON array is empty"),
+                    Err(e) => return EngineResponse::err("invalid_rule", e.to_string()),
+                };
+                for r in &rules {
+                    let errs = validate_rule(r);
+                    if !errs.is_empty() {
+                        return EngineResponse::err(
+                            "invalid_rule",
+                            format!("rule '{}' validation failed: {}", r.id, errs.join("; ")),
+                        );
+                    }
+                }
+
+                let mut cfg = self.current_config();
+                let rules_dir = Path::new(&cfg.data_dir).join("rules");
+                if let Err(e) = fs::create_dir_all(&rules_dir) {
+                    return EngineResponse::err("io_error", e.to_string());
+                }
+                let mut saved_files = Vec::new();
+                for r in &rules {
+                    let path = rules_dir.join(format!("{}.json", r.id));
+                    let pretty = serde_json::to_string_pretty(r).unwrap_or_default();
+                    if let Err(e) = fs::write(&path, pretty) {
+                        return EngineResponse::err("io_error", e.to_string());
+                    }
+                    saved_files.push(path.to_string_lossy().into_owned());
+                }
+
+                let dir_str = rules_dir.to_string_lossy().into_owned();
+                if !cfg.sources.rule_paths.iter().any(|p| p == &dir_str) {
+                    cfg.sources.rule_paths.push(dir_str);
+                }
+                let _ = save_config_atomic(&Self::config_path(&cfg), &cfg);
+                if let Ok(mut g) = self.config.write() {
+                    *g = cfg.clone();
+                }
+                let warnings = self.reload_sources(&cfg);
+                self.push_log("info", "jnovel_ffi::sources", &format!("saved {} rule(s)", saved_files.len()));
+                EngineResponse::ok(json!({ "saved_files": saved_files, "warnings": warnings }))
+            }
+            EngineRequest::SourcesSetEnabled { source_id, enabled } => {
+                let mut cfg = self.current_config();
+                if source_id == "tomato" {
+                    cfg.sources.tomato.enabled = enabled;
+                } else if source_id == "qimao-skeleton" {
+                    cfg.sources.qimao.enabled = enabled;
+                } else {
+                    cfg.sources.disabled_rule_ids.retain(|id| id != &source_id);
+                    if !enabled {
+                        cfg.sources.disabled_rule_ids.push(source_id.clone());
+                    }
+                }
+                let _ = save_config_atomic(&Self::config_path(&cfg), &cfg);
+                if let Ok(mut g) = self.config.write() {
+                    *g = cfg.clone();
+                }
+                let _ = self.reload_sources(&cfg);
+                EngineResponse::ok(json!({ "source_id": source_id, "enabled": enabled }))
+            }
+            EngineRequest::FormatsList => {
+                EngineResponse::ok(json!({ "formats": supported_formats() }))
+            }
+            EngineRequest::ConfigGet => {
+                let cfg = self.current_config();
+                EngineResponse::ok(json!({ "config": cfg }))
+            }
+            EngineRequest::ConfigSet { config } => {
+                let path = Self::config_path(&config);
+                if let Err(e) = save_config_atomic(&path, &config) {
+                    return EngineResponse::err("config_error", e.to_string());
+                }
+                if let Ok(mut g) = self.config.write() {
+                    *g = config.clone();
+                }
+                let warnings = self.reload_sources(&config);
+                self.push_log("info", "jnovel_ffi::config", "configuration updated and sources reloaded");
+                EngineResponse::ok(json!({ "saved": true, "warnings": warnings }))
+            }
+            EngineRequest::HistoryList { limit } => {
+                let cfg = self.current_config();
+                let entries = load_history(Path::new(&cfg.data_dir), limit);
+                EngineResponse::ok(json!({ "history": entries }))
+            }
+            EngineRequest::LogsRecent { limit } => {
+                let guard = self.logs.read().ok();
+                let entries: Vec<LogEntry> = guard
+                    .map(|q| {
+                        let skip = q.len().saturating_sub(limit.max(1));
+                        q.iter().skip(skip).cloned().collect()
+                    })
+                    .unwrap_or_default();
+                EngineResponse::ok(json!({ "logs": entries }))
+            }
+            EngineRequest::SmokeTask { steps, interval_ms } => {
+                let task_id = self.spawn_smoke_task(steps.clamp(1, 50), interval_ms.clamp(10, 1000));
+                EngineResponse::ok(json!({ "task_id": task_id }))
+            }
+        }
+    }
+
+    fn spawn_smoke_task(&self, steps: u64, interval_ms: u64) -> String {
+        let (task_id, cancel, pause) =
+            self.tasks.allocate_task("smoke", "FFI 异步连通性自检", "system", "smoke");
+        let tasks = self.tasks.clone();
+        let tid = task_id.clone();
+
+        self.runtime.spawn(async move {
+            tasks.mark_running(&tid, steps);
+            let mut cancelled = false;
+            for step in 1..=steps {
+                if !pause.wait_if_paused(&cancel).await {
+                    cancelled = true;
+                    break;
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(interval_ms)) => {}
+                    _ = cancel.cancelled() => {
+                        cancelled = true;
+                        break;
+                    }
+                }
+                let pct = (step as f32 / steps as f32) * 100.0;
+                tasks.update_progress(
+                    &tid,
+                    "verify",
+                    step,
+                    steps,
+                    pct,
+                    &format!("步骤 {step}/{steps} 完成"),
+                );
+            }
+            if cancelled {
+                tasks.mark_cancelled(&tid, "cancelled by caller");
+            } else {
+                tasks.mark_completed(
+                    &tid,
+                    &format!("Rust Tokio 异步任务完成（共 {steps} 步）"),
+                    None,
+                );
+            }
+        });
+        task_id
+    }
+
+    fn spawn_download_task(&self, args: DownloadTaskArgs) -> String {
+        let label = format!("下载 {}:{}", args.source_id, args.book_id);
+        let (task_id, cancel, pause) =
+            self.tasks.allocate_task("dl", label, &args.source_id, &args.book_id);
+        let cfg = self.current_config();
+        let src_opt = self.find_source(&args.source_id);
+        let tasks = self.tasks.clone();
+        let tid = task_id.clone();
+        let ctx = self.request_ctx(&cfg);
+        let sem = self.tasks.semaphore();
+
+        self.runtime.spawn(async move {
+            let Ok(_permit) = sem.acquire_owned().await else {
+                tasks.mark_cancelled(&tid, "engine shutting down");
+                return;
+            };
+            if cancel.is_cancelled() {
+                tasks.mark_cancelled(&tid, "cancelled before start");
+                return;
+            }
+            let Some(src) = src_opt else {
+                tasks.mark_failed(&tid, &format!("unknown source '{}'", args.source_id));
+                return;
+            };
+
+            let res = execute_download_and_export(
+                src,
+                &cfg,
+                &ctx,
+                &args,
+                &tid,
+                &tasks,
+                &cancel,
+                &pause,
+            )
+            .await;
+
+            match res {
+                Ok((summary, out_path)) => tasks.mark_completed(&tid, &summary, Some(out_path)),
+                Err(SourceError::Cancelled) => tasks.mark_cancelled(&tid, "cancelled by caller"),
+                Err(err) => tasks.mark_failed(&tid, &redact_sensitive(&err.to_string())),
+            }
+        });
+
+        task_id
+    }
+}
+
+struct DownloadTaskArgs {
+    source_id: String,
+    book_id: String,
+    url: Option<String>,
+    format: Option<ExportFormat>,
+    conversion: Option<String>,
+    txt_encoding: Option<String>,
+    output_dir: Option<String>,
+    mode: DownloadMode,
+    range: DownloadRange,
+    embed_images: Option<bool>,
+    archive_existing: Option<bool>,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_download_and_export(
+    src: Arc<dyn NovelSource>,
+    cfg: &JnovelConfig,
+    ctx: &RequestCtx,
+    args: &DownloadTaskArgs,
+    task_id: &str,
+    tasks: &TaskManager,
+    cancel: &tokio_util::sync::CancellationToken,
+    pause: &jnovel_core::PauseController,
+) -> Result<(String, String), SourceError> {
+    let book_ref = BookRef {
+        source_id: args.source_id.clone(),
+        book_id: args.book_id.clone(),
+        url: args.url.clone(),
+    };
+
+    tasks.mark_running(task_id, 100);
+    tasks.update_progress(task_id, "metadata", 0, 100, 1.0, "正在获取书籍信息与目录…");
+
+    let detail = src.fetch_book_detail(&book_ref, ctx).await?;
+    let toc = src.fetch_toc(&book_ref, ctx).await?;
+    if toc.is_empty() {
+        return Err(SourceError::Network("empty table of contents".to_string()));
+    }
+    let selected = apply_range(&toc, &args.range);
+
+    let data_dir = Path::new(&cfg.data_dir);
+    let cache = BookCacheStore::open(data_dir, &args.source_id, &args.book_id)?;
+    let mut meta = BookMetaRecord {
+        source_id: args.source_id.clone(),
+        book_id: args.book_id.clone(),
+        title: detail.title.clone(),
+        author: detail.author.clone(),
+        intro: detail.intro.clone(),
+        cover_url: detail.cover_url.clone(),
+        status: detail.status.clone(),
+        latest_chapter: toc.last().map(|c| c.title.clone()),
+        total_chapters: toc.len(),
+        last_exported_path: None,
+        last_export_format: None,
+        ignore_updates: false,
+        updated_at_ms: now_ms(),
+        previous_titles: Vec::new(),
+    };
+    cache.save_meta(&meta)?;
+
+    let mut throttle = EventThrottle::new(cfg.scheduler.progress_throttle_ms);
+    let mut chapters_ok = 0usize;
+    let mut chapters_failed = 0usize;
+
+    if src.capabilities().bulk_archive && args.source_id == "qimao-skeleton" {
+        let qimao = QimaoSkeletonSource::from_config(
+            cfg.sources.qimao.clone(),
+            ctx.proxy_url.clone(),
+            cfg.network.allow_private_network,
+        );
+        let decrypted = qimao
+            .download_and_decrypt_archive(&book_ref, cache.dir(), ctx, |stage, cur, tot, pct| {
+                if throttle.should_emit(pct, stage == "decrypt" && cur == tot) {
+                    tasks.update_progress(
+                        task_id,
+                        stage,
+                        cur,
+                        tot,
+                        pct,
+                        &format!("{stage}: {cur}/{tot}"),
+                    );
+                }
+            })
+            .await?;
+        for ch in &selected {
+            if let Some(text) = decrypted.get(&ch.id) {
+                cache.append_chapter_entry(&ChapterJournalEntry {
+                    chapter_id: ch.id.clone(),
+                    index: ch.index,
+                    title: ch.title.clone(),
+                    volume: ch.volume.clone(),
+                    status: ChapterStatus::Ok,
+                    content_xhtml: Some(text.clone()),
+                    error: None,
+                    timestamp_ms: now_ms(),
+                })?;
+                chapters_ok += 1;
+            } else {
+                chapters_failed += 1;
+            }
+        }
+    } else {
+        let batch_size = if args.source_id == "tomato" { 20 } else { 1 };
+        let pipe_cfg = PipelineConfig {
+            concurrency: if args.source_id == "tomato" { 2 } else { 4 },
+            batch_size,
+            min_interval_ms: cfg.network.min_interval_ms,
+            max_interval_ms: cfg.network.max_interval_ms,
+            mode: args.mode,
+        };
+        let report = run_per_chapter_pipeline(
+            Arc::clone(&src),
+            &book_ref,
+            &selected,
+            &cache,
+            ctx,
+            &pipe_cfg,
+            cancel,
+            pause,
+            |cur, tot, msg| {
+                let pct = if tot == 0 {
+                    70.0
+                } else {
+                    5.0 + (cur as f32 / tot as f32) * 70.0
+                };
+                if throttle.should_emit(pct, cur == tot) {
+                    tasks.update_progress(task_id, "download", cur, tot, pct, msg);
+                }
+            },
+        )
+        .await?;
+        chapters_ok = report.fetched_ok + report.skipped_cached;
+        chapters_failed = report.failed;
+    }
+
+    if cancel.is_cancelled() {
+        return Err(SourceError::Cancelled);
+    }
+
+    tasks.update_progress(task_id, "export", 80, 100, 82.0, "正在清洗并导出电子书…");
+
+    // Optional cover fetch (best-effort, SSRF-guarded, capped at 10 MB).
+    let cover_bytes = if let Some(ref cover_url) = detail.cover_url {
+        let http = HttpClient::new(HttpClientConfig {
+            timeout_ms: 10_000,
+            max_retries: 1,
+            proxy_url: ctx.proxy_url.clone(),
+            allow_private_network: cfg.network.allow_private_network,
+            ..HttpClientConfig::default()
+        })
+        .ok();
+        match http {
+            Some(c) => c.fetch_bytes(cover_url, 10 * 1024 * 1024, Some(cancel)).await.ok(),
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    let snap = cache.load_snapshot()?;
+    let mut export_chapters = Vec::new();
+    for ch in &selected {
+        if let Some(entry) = snap.chapters.get(&ch.id)
+            && entry.status == ChapterStatus::Ok
+            && let Some(ref body) = entry.content_xhtml
+        {
+            export_chapters.push(ExportChapter {
+                id: ch.id.clone(),
+                title: if entry.title.is_empty() {
+                    ch.title.clone()
+                } else {
+                    entry.title.clone()
+                },
+                volume: ch.volume.clone(),
+                content_xhtml: body.clone(),
+                inline_images: Vec::new(),
+            });
+        }
+    }
+
+    let format = args.format.unwrap_or_else(|| match cfg.export.default_format.as_str() {
+        "txt" => ExportFormat::Txt,
+        "chapter_txt" => ExportFormat::ChapterTxt,
+        _ => ExportFormat::Epub,
+    });
+    let conversion = parse_conversion_mode(
+        args.conversion
+            .as_deref()
+            .unwrap_or(&cfg.export.chinese_conversion),
+    );
+    let clean = CleanOptions {
+        filter_text_regex: None,
+        filter_tags_css: vec!["script".to_string(), "style".to_string(), "noscript".to_string()],
+        normalize_title: true,
+    };
+    let opts = ExportOptions {
+        format,
+        conversion,
+        txt_encoding: args
+            .txt_encoding
+            .clone()
+            .unwrap_or_else(|| cfg.export.txt_encoding.clone()),
+        first_line_indent_em: cfg.export.first_line_indent_em,
+        embed_images: args.embed_images.unwrap_or(cfg.export.embed_images),
+        archive_existing: args.archive_existing.unwrap_or(cfg.export.archive_existing),
+        clean,
+    };
+
+    let out_dir = args
+        .output_dir
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(&cfg.download_dir));
+
+    let export_meta = ExportBook {
+        source_id: detail.source_id,
+        book_id: detail.book_id,
+        title: detail.title.clone(),
+        author: detail.author.clone(),
+        intro: detail.intro,
+        source_name: src.name().to_string(),
+        status: detail.status,
+        cover_bytes,
+    };
+    let out_path = export_book(&export_meta, &export_chapters, &opts, &out_dir)?;
+    let out_path_str = out_path.to_string_lossy().into_owned();
+
+    let fmt_str = match format {
+        ExportFormat::Txt => "txt",
+        ExportFormat::ChapterTxt => "chapter_txt",
+        ExportFormat::Epub => "epub",
+    };
+    meta.last_exported_path = Some(out_path_str.clone());
+    meta.last_export_format = Some(fmt_str.to_string());
+    meta.updated_at_ms = now_ms();
+    let _ = cache.save_meta(&meta);
+    let _ = record_history(
+        data_dir,
+        &HistoryEntry {
+            timestamp_ms: now_ms(),
+            source_id: args.source_id.clone(),
+            book_id: args.book_id.clone(),
+            title: detail.title,
+            author: detail.author,
+            format: fmt_str.to_string(),
+            output_path: out_path_str.clone(),
+            chapters_ok,
+            chapters_failed,
+        },
+    );
+
+    let summary = format!(
+        "已导出 {fmt_str}（成功 {chapters_ok} 章，失败 {chapters_failed} 章）"
+    );
+    Ok((summary, out_path_str))
+}
+
+pub fn load_startup_config(cfg_json: Option<&str>) -> (JnovelConfig, Option<String>) {
+    let mut cfg = match cfg_json {
+        Some(s) if !s.trim().is_empty() => {
+            if let Ok(full) = serde_json::from_str::<JnovelConfig>(s) {
+                full
+            } else if let Ok(ec) = serde_json::from_str::<jnovel_core::EngineConfig>(s) {
+                JnovelConfig::from_engine_config(ec)
+            } else {
+                JnovelConfig::default()
+            }
+        }
+        _ => JnovelConfig::default(),
+    };
+
+    let path = EngineState::config_path(&cfg);
+    let mut warning = None;
+    if path.exists() {
+        let (disk_cfg, warn) = load_config_with_recovery(&path);
+        warning = warn;
+        cfg = disk_cfg;
+    }
+    (cfg, warning)
+}
