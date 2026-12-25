@@ -10,8 +10,8 @@ use jnovel_core::{
     RequestCtx, SearchOptions, run_per_chapter_pipeline,
 };
 use jnovel_sources::{
-    QimaoSkeletonSource, RuleDefinition, RuleSource, TomatoSource, aggregated_search,
-    parse_rules_json,
+    QimaoSkeletonSource, RuleDefinition, RuleSource, TomatoSource, WikisourceSource,
+    aggregated_search, parse_rules_json,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -399,6 +399,156 @@ async fn qimao_skeleton_downloads_and_decrypts_aes_cache_zip() {
     assert!(stages.iter().any(|(s, _)| s == "download"));
     assert!(stages.iter().any(|(s, _)| s == "extract"));
     assert!(stages.iter().any(|(s, _)| s == "decrypt"));
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn tomato_search_hydrates_pua_obfuscated_metadata() {
+    let (base, server) = spawn_mock_server(|path| match path.as_str() {
+        p if p.starts_with("/api/author/search/search_book/v0") => (
+            "200 OK".into(),
+            "application/json".into(),
+            "{\"data\":{\"search_book_data_list\":[{\"book_id\":\"555\",\"book_name\":\"\u{E001}\u{E002}终焉\",\"author\":\"杀虫队\u{E003}\",\"category\":\"悬疑\",\"last_chapter_title\":\"第100章\",\"creation_status\":0,\"word_count\":\"1000000\"}]}}"
+                .as_bytes()
+                .to_vec(),
+        ),
+        "/page/555" => (
+            "200 OK".into(),
+            "text/html; charset=utf-8".into(),
+            r#"<html><body>
+                <script type="application/ld+json">{"@type":"NewsArticle","headline":"十日终焉完整版在线免费阅读_十日终焉小说_番茄小说官网","author":[{"@type":"Person","name":"杀虫队队员"}]}</script>
+                <script>(function(){window.__INITIAL_STATE__={"page":{"bookName":"十日终焉","authorName":"杀虫队队员"}};\n})()</script>
+            </body></html>"#
+                .as_bytes()
+                .to_vec(),
+        ),
+        _ => ("404 Not Found".into(), "text/plain".into(), b"404".to_vec()),
+    })
+    .await;
+
+    let tomato: Arc<dyn NovelSource> = Arc::new(TomatoSource::with_enabled(
+        true,
+        base,
+        vec![],
+        0,
+        None,
+        true,
+    ));
+    let ctx = RequestCtx {
+        timeout_ms: 5_000,
+        proxy_url: None,
+        allow_private_network: true,
+    };
+
+    let (hits, errors) =
+        aggregated_search(&[tomato], "十日终焉", &SearchOptions::default(), &ctx, true).await;
+    assert!(errors.is_empty());
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].title, "十日终焉");
+    assert_eq!(hits[0].author, "杀虫队队员");
+    assert_eq!(hits[0].status.as_deref(), Some("已完结"));
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn wikisource_searches_lists_toc_and_fetches_chapter_xhtml() {
+    let (base, server) = spawn_mock_server(|path| {
+        if path.contains("list=search") {
+            (
+                "200 OK".into(),
+                "application/json".into(),
+                r#"{"query":{"search":[
+                    {"title":"西遊記","snippet":"<span>明代神魔小说</span>","wordcount":100},
+                    {"title":"西遊記/第001回","snippet":"subpage","wordcount":50},
+                    {"title":"西遊記 (消歧義)","snippet":"disambig","wordcount":10}
+                ]}}"#
+                    .as_bytes()
+                    .to_vec(),
+            )
+        } else if path.contains("list=prefixsearch") {
+            (
+                "200 OK".into(),
+                "application/json".into(),
+                r#"{"query":{"prefixsearch":[
+                    {"title":"西遊記/第002回"},
+                    {"title":"西遊記/第001回"}
+                ]}}"#
+                    .as_bytes()
+                    .to_vec(),
+            )
+        } else if path.contains("exintro=1") {
+            (
+                "200 OK".into(),
+                "application/json".into(),
+                r#"{"query":{"pages":{"305":{"title":"西遊記","extract":"古典神魔小说。"}}}}"#
+                    .as_bytes()
+                    .to_vec(),
+            )
+        } else if path.contains("prop=extracts") {
+            (
+                "200 OK".into(),
+                "application/json".into(),
+                r#"{"query":{"pages":{"306":{"title":"西遊記/第001回","extract":"第一段内容。\n第二段<测试>&内容。"}}}}"#
+                    .as_bytes()
+                    .to_vec(),
+            )
+        } else {
+            ("404 Not Found".into(), "text/plain".into(), b"404".to_vec())
+        }
+    })
+    .await;
+
+    let ws: Arc<dyn NovelSource> =
+        Arc::new(WikisourceSource::with_base_url(true, base, None, true));
+    let ctx = RequestCtx {
+        timeout_ms: 5_000,
+        proxy_url: None,
+        allow_private_network: true,
+    };
+
+    let (hits, errors) = aggregated_search(
+        &[Arc::clone(&ws)],
+        "西游记",
+        &SearchOptions::default(),
+        &ctx,
+        true,
+    )
+    .await;
+    assert!(errors.is_empty());
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].title, "西遊記");
+
+    let book = BookRef {
+        source_id: "wikisource".into(),
+        book_id: hits[0].book_id.clone(),
+        url: hits[0].url.clone(),
+    };
+    let detail = ws.fetch_book_detail(&book, &ctx).await.unwrap();
+    assert_eq!(detail.intro, "古典神魔小说。");
+
+    let toc = ws.fetch_toc(&book, &ctx).await.unwrap();
+    assert_eq!(toc.len(), 2);
+    assert_eq!(toc[0].title, "第001回");
+
+    let payloads = ws
+        .fetch_chapters_batch(
+            &jnovel_core::BatchChapterReq {
+                book,
+                chapters: vec![toc[0].clone()],
+            },
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(payloads.len(), 1);
+    assert!(payloads[0].content_xhtml.contains("<p>第一段内容。</p>"));
+    assert!(
+        payloads[0]
+            .content_xhtml
+            .contains("&lt;测试&gt;&amp;内容。")
+    );
 
     server.abort();
 }

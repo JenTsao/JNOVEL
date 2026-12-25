@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.IO;
 using Avalonia;
 using Avalonia.Styling;
 using Avalonia.Threading;
@@ -54,45 +55,42 @@ public sealed partial class TaskItemViewModel : ObservableObject
 
 public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 {
-    private const string RuleTemplateJson = """
+    private const string RuleTemplateRelativePath = "config/rules/rule-template.json";
+
+    private static string? ResolveRuleTemplatePath()
     {
-      "id": "demo-site",
-      "name": "示例规则站",
-      "url": "https://example.com/",
-      "language": "zh-CN",
-      "encoding": "auto",
-      "need_proxy": false,
-      "ignore_ssl": false,
-      "enabled": true,
-      "search": {
-        "disabled": false,
-        "url": "https://example.com/search?q=%s",
-        "method": "get",
-        "result": "ul.result > li",
-        "book_name": "a.title",
-        "author": "span.author"
-      },
-      "toc": {
-        "url": "https://example.com/book/%s/",
-        "item": "ul.chapters > li > a"
-      },
-      "chapter": {
-        "title": "h1.title",
-        "content": "div.content",
-        "filter_tags": "script,style,div.ads",
-        "rate_limit_markers": ["访问太频繁"]
-      },
-      "crawl": {
-        "concurrency": 4,
-        "timeout_ms": 15000,
-        "min_interval_ms": 300,
-        "max_interval_ms": 800,
-        "max_attempts": 3,
-        "retry_min_interval_ms": 1500,
-        "retry_max_interval_ms": 4000
-      }
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, RuleTemplateRelativePath);
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+            dir = dir.Parent;
+        }
+        return null;
     }
-    """;
+
+    private static string TryReadRuleTemplate(out string error)
+    {
+        var path = ResolveRuleTemplatePath();
+        if (path is null)
+        {
+            error = $"未找到规则模板文件：{RuleTemplateRelativePath}";
+            return string.Empty;
+        }
+        try
+        {
+            error = string.Empty;
+            return File.ReadAllText(path);
+        }
+        catch (Exception ex)
+        {
+            error = $"载入规则模板失败：{ex.Message}";
+            return string.Empty;
+        }
+    }
 
     private IJnovelEngine? _engine;
     private CancellationTokenSource? _eventLoopCts;
@@ -106,11 +104,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     // Global smart input bar
     [ObservableProperty] private string _smartInput = string.Empty;
-    [ObservableProperty] private string _smartInputHint = "支持 BookID、番茄/七猫/规则站链接、短链或关键词搜索";
+    [ObservableProperty] private string _smartInputHint = "开箱即用：直接输入书名（如 十日终焉 / 西游记）、作者、BookID 或链接回车搜索";
+    [ObservableProperty] private string _searchSourcesSummary = "正在加载内置书源…";
 
     // Search view
     [ObservableProperty] private bool _filterSearchNoise = true;
-    [ObservableProperty] private string _searchStatus = "输入书名或作者开始聚合搜索";
+    [ObservableProperty] private string _searchStatus = "直接输入书名或作者，回车即可搜索";
     [ObservableProperty] private string _searchErrorsText = string.Empty;
     public ObservableCollection<SearchHitDto> SearchHits { get; } = [];
 
@@ -142,7 +141,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public ObservableCollection<HistoryEntryDto> HistoryItems { get; } = [];
 
     // Sources & rule editor view
-    [ObservableProperty] private string _ruleEditorJson = RuleTemplateJson;
+    [ObservableProperty] private string _ruleEditorJson = TryReadRuleTemplate(out _);
     [ObservableProperty] private string _ruleValidationText = string.Empty;
     [ObservableProperty] private string _tomatoEndpointsText = string.Empty;
     [ObservableProperty] private bool _qimaoEnabled;
@@ -325,9 +324,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             SearchHits.Add(hit);
         }
 
+        var readySearchCount = Sources.Count(s => s.Enabled && s.Configured && s.Capabilities.Search);
         SearchStatus = result.Hits.Count > 0
             ? $"找到 {result.Hits.Count} 条结果（按相关度排序）"
-            : "暂无匹配结果（请先在“书源规则”中导入并启用至少一个搜索源）";
+            : readySearchCount > 0
+                ? "暂无匹配结果，可换个关键词或关闭“过滤低相关噪声”重试"
+                : "当前无启用的搜索源（请在“书源规则”中启用番茄小说 / 维基文库或导入规则）";
 
         if (result.Errors.Count > 0)
         {
@@ -367,7 +369,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             {
                 BookChapters.Add(ch);
             }
-            DetailStatus = $"已加载《{detail.Title}》，共 {toc.Count} 章";
+            var sourceNote = Sources.FirstOrDefault(s => s.Id == sourceId)?.Note;
+            DetailStatus = sourceId == "tomato" && string.IsNullOrWhiteSpace(TomatoEndpointsText) && !string.IsNullOrWhiteSpace(sourceNote)
+                ? $"已加载《{detail.Title}》，共 {toc.Count} 章 · 提示：{sourceNote}"
+                : $"已加载《{detail.Title}》，共 {toc.Count} 章";
             StatusBanner = DetailStatus;
         }
         catch (Exception ex)
@@ -655,6 +660,17 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             Sources.Add(src);
         }
+        var readySearch = Sources
+            .Where(s => s.Enabled && s.Configured && s.Capabilities.Search)
+            .Select(s =>
+            {
+                var idx = s.Name.IndexOf('（');
+                return idx > 0 ? s.Name[..idx] : s.Name;
+            })
+            .ToList();
+        SearchSourcesSummary = readySearch.Count > 0
+            ? $"已就绪搜索源 {readySearch.Count} 个：{string.Join(" · ", readySearch)}"
+            : "当前无可用搜索源（请在“书源规则”中启用或导入规则）";
         SourceWarningsText = res.Warnings.Count > 0 ? string.Join(" | ", res.Warnings) : string.Empty;
     }
 
@@ -687,8 +703,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void LoadRuleTemplate()
     {
-        RuleEditorJson = RuleTemplateJson;
-        RuleValidationText = "已载入 Schema v1 规则模板";
+        RuleEditorJson = TryReadRuleTemplate(out var error);
+        RuleValidationText = string.IsNullOrEmpty(error) ? "已载入 Schema v1 规则模板" : error;
     }
 
     [RelayCommand]

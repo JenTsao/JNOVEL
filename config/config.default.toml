@@ -18,7 +18,7 @@ max_concurrent_tasks = 2
 progress_throttle_ms = 100
 
 [export]
-default_format = "epub" # "txt" | "chapter_txt" | "epub"
+default_format = "epub" # "txt" | "chapter_txt" | "epub" | "html_zip"
 txt_encoding = "utf-8"  # "utf-8" | "utf-8-bom" | "gb18030"
 chinese_conversion = "keep" # "keep" | "zh-hans" | "zh-hant" | "zh-tw"
 first_line_indent_em = 2.0
@@ -27,7 +27,8 @@ archive_existing = true
 
 [sources.tomato]
 enabled = true
-# User-configured third-party content endpoints (no closed-source binary required)
+# Search, book detail, and TOC work out of the box via Fanqie web endpoints.
+# Add third-party content endpoints below if you want to download chapter bodies.
 api_endpoints = []
 directory_interval_ms = 800
 

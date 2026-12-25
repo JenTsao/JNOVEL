@@ -307,7 +307,7 @@ mod tests {
 
         let formats = invoke(engine, json!({ "cmd": "formats_list" }));
         assert_eq!(formats["ok"], true);
-        assert_eq!(formats["data"]["formats"].as_array().unwrap().len(), 4);
+        assert_eq!(formats["data"]["formats"].as_array().unwrap().len(), 5);
 
         let parsed = invoke(
             engine,

@@ -266,6 +266,8 @@ pub fn save_config_atomic(path: &Path, config: &JnovelConfig) -> Result<(), Sour
         }
         fs::rename(&tmp_path, path)?;
     }
+    // Best-effort owner-only permissions when config may carry proxy URLs or user keys.
+    let _ = crate::config_perms::restrict_file_permissions(path);
     Ok(())
 }
 

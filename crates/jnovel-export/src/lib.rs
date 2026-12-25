@@ -1,8 +1,12 @@
+pub mod audiobook;
 pub mod cleaner;
+pub mod edge_tts;
+pub mod edge_tts_drm;
 pub mod epub;
 pub mod fs_name;
 pub mod html_zip;
 pub mod images;
+pub mod pdf;
 pub mod txt;
 pub mod zhconv_ext;
 
@@ -11,11 +15,15 @@ use std::path::{Path, PathBuf};
 use jnovel_core::SourceError;
 use serde::{Deserialize, Serialize};
 
+pub use audiobook::{
+    AudiobookOptions, AudiobookReport, TTS_CHUNK_MAX_CHARS, generate_audiobook, split_text_for_tts,
+};
 pub use cleaner::{
     CleanOptions, CompiledCleaner, bounded_decode_entities, bounded_decode_entities_cow,
     clean_chapter_to_paragraphs, clean_invisible_and_pua, clean_invisible_and_pua_cow,
     extract_image_urls, normalize_chapter_title, strip_html_tags,
 };
+pub use edge_tts::{EdgeTtsClient, SpeechConfig};
 pub use epub::export_epub3;
 pub use fs_name::{
     archive_existing_output, begin_atomic_write, commit_atomic_write, safe_fs_name,
@@ -23,6 +31,7 @@ pub use fs_name::{
 };
 pub use html_zip::export_html_zip;
 pub use images::{DetectedImageFormat, ImageAsset, prepare_image_asset, sniff_image_format};
+pub use pdf::{export_pdf, export_pdf_with_font, pre_wrap_cjk_line, resolve_default_cjk_font_path};
 pub use txt::{export_chapter_txt, export_single_txt};
 pub use zhconv_ext::{convert_chinese, parse_conversion_mode};
 
@@ -33,6 +42,7 @@ pub enum ExportFormat {
     ChapterTxt,
     Epub,
     HtmlZip,
+    Pdf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +119,7 @@ pub fn export_book(
         ExportFormat::ChapterTxt => export_chapter_txt(book, chapters, opts, output_dir),
         ExportFormat::Epub => export_epub3(book, chapters, opts, output_dir),
         ExportFormat::HtmlZip => export_html_zip(book, chapters, opts, output_dir),
+        ExportFormat::Pdf => export_pdf(book, chapters, opts, output_dir),
     }
 }
 
@@ -138,6 +149,12 @@ pub fn supported_formats() -> Vec<ExportFormatInfo> {
             extension: "_html.zip".to_string(),
             description: "零外链 CDN、支持浅/深主题切换与方向键翻章".to_string(),
         },
+        ExportFormatInfo {
+            id: ExportFormat::Pdf,
+            label: "A5 PDF 电子书".to_string(),
+            extension: ".pdf".to_string(),
+            description: "自动调用系统中文字体，支持 CJK 视觉半宽换行与标点禁则".to_string(),
+        },
     ]
 }
 
@@ -146,11 +163,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lists_four_export_formats() {
+    fn lists_five_export_formats() {
         let formats = supported_formats();
-        assert_eq!(formats.len(), 4);
+        assert_eq!(formats.len(), 5);
         assert_eq!(formats[0].id, ExportFormat::Epub);
-        assert_eq!(formats[3].id, ExportFormat::HtmlZip);
+        assert_eq!(formats[4].id, ExportFormat::Pdf);
     }
 
     #[test]

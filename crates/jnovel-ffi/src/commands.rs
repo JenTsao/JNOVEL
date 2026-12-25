@@ -5,21 +5,23 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use jnovel_core::{
-    BookCacheStore, BookMetaRecord, BookRef, ChapterJournalEntry, ChapterStatus, DownloadMode,
-    DownloadRange, ENGINE_VERSION, EngineEvent, EventThrottle, HistoryEntry, HttpClient,
-    HttpClientConfig, JnovelConfig, NovelSource, PipelineConfig, RequestCtx, RollingFileLogger,
-    SearchOptions, SourceError, TaskManager, apply_range, list_cached_books,
-    load_config_with_recovery, load_history, now_ms, parse_smart_input, record_history,
-    redact_sensitive, resolve_chapter_payload, run_per_chapter_pipeline, save_config_atomic,
-    scan_updates_cached, source_info, update_title_tracking_previous,
+    BookCacheStore, BookMetaRecord, BookRef, ChapterJournalEntry, ChapterStatus,
+    DEFAULT_UPDATE_REPO_NAME, DEFAULT_UPDATE_REPO_OWNER, DownloadMode, DownloadRange,
+    ENGINE_VERSION, EngineEvent, EventThrottle, HistoryEntry, HttpClient, HttpClientConfig,
+    JnovelConfig, NovelSource, PipelineConfig, RequestCtx, RollingFileLogger, SearchOptions,
+    SourceError, TaskManager, apply_range, check_github_release_update, dismiss_release_tag,
+    list_cached_books, load_config_with_recovery, load_history, now_ms, parse_smart_input,
+    record_history, redact_sensitive, resolve_chapter_payload, run_per_chapter_pipeline,
+    save_config_atomic, scan_updates_cached, source_info, update_title_tracking_previous,
 };
 use jnovel_export::{
-    CleanOptions, ExportBook, ExportChapter, ExportFormat, ExportOptions, export_book,
-    extract_image_urls, parse_conversion_mode, supported_formats,
+    AudiobookOptions, CleanOptions, ExportBook, ExportChapter, ExportFormat, ExportOptions,
+    SpeechConfig, export_book, extract_image_urls, generate_audiobook, parse_conversion_mode,
+    supported_formats,
 };
 use jnovel_sources::{
-    QimaoSkeletonSource, aggregated_search, batch_search_books, build_sources_from_config,
-    parse_rules_json, validate_rule,
+    QimaoSkeletonSource, aggregated_search, build_sources_from_config, import_rules_from_url,
+    parse_rules_json, select_best_cover, validate_rule,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -93,9 +95,6 @@ pub enum EngineRequest {
     TaskResume {
         task_id: String,
     },
-    TaskCancel {
-        task_id: String,
-    },
     TaskList,
     LibraryList,
     LibraryCheckUpdates {
@@ -124,6 +123,33 @@ pub enum EngineRequest {
     SourcesSaveRule {
         raw_json: String,
     },
+    SourcesImportUrl {
+        url: String,
+    },
+    CoverSelectBest {
+        candidates: Vec<String>,
+    },
+    AppCheckUpdate {
+        #[serde(default)]
+        owner: Option<String>,
+        #[serde(default)]
+        repo: Option<String>,
+    },
+    AppDismissUpdate {
+        tag: String,
+    },
+    AudiobookSubmit {
+        source_id: String,
+        book_id: String,
+        #[serde(default)]
+        conversion: Option<String>,
+        #[serde(default)]
+        output_dir: Option<String>,
+        #[serde(default)]
+        range: DownloadRange,
+        #[serde(default)]
+        speech: SpeechConfig,
+    },
     SourcesSetEnabled {
         source_id: String,
         enabled: bool,
@@ -141,24 +167,12 @@ pub enum EngineRequest {
         #[serde(default = "default_logs_limit")]
         limit: usize,
     },
-    ResolveShortLink {
-        url: String,
-    },
-    BatchSearch {
-        lines: Vec<String>,
-        #[serde(default = "default_batch_min_score")]
-        min_score: f32,
-    },
     SmokeTask {
         #[serde(default = "default_smoke_steps")]
         steps: u64,
         #[serde(default = "default_smoke_interval_ms")]
         interval_ms: u64,
     },
-}
-
-fn default_batch_min_score() -> f32 {
-    0.55
 }
 
 fn default_search_limit() -> usize {
@@ -450,10 +464,6 @@ impl EngineState {
                 let ok = self.tasks.resume(&task_id);
                 EngineResponse::ok(json!({ "task_id": task_id, "resumed": ok }))
             }
-            EngineRequest::TaskCancel { task_id } => {
-                let ok = self.tasks.cancel(&task_id);
-                EngineResponse::ok(json!({ "task_id": task_id, "cancelled": ok }))
-            }
             EngineRequest::TaskList => EngineResponse::ok(json!({ "tasks": self.tasks.list() })),
             EngineRequest::LibraryList => {
                 let cfg = self.current_config();
@@ -534,6 +544,8 @@ impl EngineState {
                         src.note().to_string()
                     } else if src.id() == "tomato" {
                         "https://fanqienovel.com/".to_string()
+                    } else if src.id() == "wikisource" {
+                        "https://zh.wikisource.org/".to_string()
                     } else if !cfg.sources.qimao.api_base_url.trim().is_empty() {
                         cfg.sources.qimao.api_base_url.clone()
                     } else {
@@ -650,6 +662,200 @@ impl EngineState {
                 );
                 EngineResponse::ok(json!({ "saved_files": saved_files, "warnings": warnings }))
             }
+            EngineRequest::SourcesImportUrl { url } => {
+                let mut cfg = self.current_config();
+                let ctx = self.request_ctx(&cfg);
+                let rules_dir = Path::new(&cfg.data_dir).join("rules");
+                match self
+                    .runtime
+                    .block_on(import_rules_from_url(&url, &rules_dir, &ctx))
+                {
+                    Ok(outcome) => {
+                        let dir_str = rules_dir.to_string_lossy().into_owned();
+                        if !cfg.sources.rule_paths.iter().any(|p| p == &dir_str) {
+                            cfg.sources.rule_paths.push(dir_str);
+                            let _ = save_config_atomic(&Self::config_path(&cfg), &cfg);
+                            if let Ok(mut g) = self.config.write() {
+                                *g = cfg.clone();
+                            }
+                        }
+                        let mut reload_warnings = self.reload_sources(&cfg);
+                        let mut all_warnings = outcome.warnings;
+                        all_warnings.append(&mut reload_warnings);
+                        EngineResponse::ok(json!({
+                            "imported": outcome.imported,
+                            "skipped": outcome.skipped,
+                            "saved_files": outcome.saved_files,
+                            "warnings": all_warnings
+                        }))
+                    }
+                    Err(e) => EngineResponse::err("import_error", e.to_string()),
+                }
+            }
+            EngineRequest::CoverSelectBest { candidates } => {
+                let cfg = self.current_config();
+                let ctx = self.request_ctx(&cfg);
+                let best = self.runtime.block_on(select_best_cover(&candidates, &ctx));
+                EngineResponse::ok(json!({ "best": best }))
+            }
+            EngineRequest::AppCheckUpdate { owner, repo } => {
+                let cfg = self.current_config();
+                let proxy = if cfg.network.proxy_url.trim().is_empty() {
+                    None
+                } else {
+                    Some(cfg.network.proxy_url.clone())
+                };
+                let o = owner.as_deref().unwrap_or(DEFAULT_UPDATE_REPO_OWNER);
+                let r = repo.as_deref().unwrap_or(DEFAULT_UPDATE_REPO_NAME);
+                match self.runtime.block_on(check_github_release_update(
+                    Path::new(&cfg.data_dir),
+                    ENGINE_VERSION,
+                    o,
+                    r,
+                    proxy,
+                    cfg.network.allow_private_network,
+                )) {
+                    Ok(report) => EngineResponse::ok(json!({ "report": report })),
+                    Err(e) => EngineResponse::err("update_check_error", e.to_string()),
+                }
+            }
+            EngineRequest::AppDismissUpdate { tag } => {
+                let cfg = self.current_config();
+                match dismiss_release_tag(Path::new(&cfg.data_dir), &tag) {
+                    Ok(()) => EngineResponse::ok(json!({ "dismissed": true, "tag": tag })),
+                    Err(e) => EngineResponse::err("io_error", e.to_string()),
+                }
+            }
+            EngineRequest::AudiobookSubmit {
+                source_id,
+                book_id,
+                conversion,
+                output_dir,
+                range,
+                speech,
+            } => {
+                let cfg = self.current_config();
+                let cache =
+                    match BookCacheStore::open(Path::new(&cfg.data_dir), &source_id, &book_id) {
+                        Ok(c) => c,
+                        Err(e) => return EngineResponse::err("io_error", e.to_string()),
+                    };
+                let snap = match cache.load_snapshot() {
+                    Ok(s) => s,
+                    Err(e) => return EngineResponse::err("io_error", e.to_string()),
+                };
+                let Some(meta) = snap.meta else {
+                    return EngineResponse::err("not_found", "请先下载书籍正文缓存后再生成有声书");
+                };
+                let mut ordered: Vec<_> = snap
+                    .chapters
+                    .into_values()
+                    .filter(|c| c.status == ChapterStatus::Ok && c.content_xhtml.is_some())
+                    .collect();
+                ordered.sort_by_key(|c| c.index);
+                let refs: Vec<_> = ordered
+                    .iter()
+                    .map(|c| jnovel_core::ChapterRef {
+                        id: c.chapter_id.clone(),
+                        index: c.index,
+                        title: c.title.clone(),
+                        volume: c.volume.clone(),
+                        url: None,
+                    })
+                    .collect();
+                let selected_ids: std::collections::HashSet<_> = apply_range(&refs, &range)
+                    .into_iter()
+                    .map(|c| c.id)
+                    .collect();
+                let chapters: Vec<ExportChapter> = ordered
+                    .into_iter()
+                    .filter(|c| selected_ids.contains(&c.chapter_id))
+                    .map(|c| ExportChapter {
+                        id: c.chapter_id,
+                        title: c.title,
+                        volume: c.volume,
+                        content_xhtml: c.content_xhtml.unwrap_or_default(),
+                        inline_images: Vec::new(),
+                    })
+                    .collect();
+                if chapters.is_empty() {
+                    return EngineResponse::err("empty_cache", "没有可用于合成的已缓存章节");
+                }
+
+                let book = ExportBook {
+                    source_id: meta.source_id.clone(),
+                    book_id: meta.book_id.clone(),
+                    title: meta.title.clone(),
+                    author: meta.author.clone(),
+                    intro: meta.intro.clone(),
+                    source_name: source_id.clone(),
+                    status: meta.status.clone(),
+                    cover_bytes: None,
+                };
+                let opts = AudiobookOptions {
+                    speech,
+                    conversion: parse_conversion_mode(
+                        conversion
+                            .as_deref()
+                            .unwrap_or(&cfg.export.chinese_conversion),
+                    ),
+                    clean: CleanOptions::default(),
+                    resume_existing: true,
+                };
+                let out_dir = output_dir
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from(&cfg.download_dir));
+                let label = format!("有声书《{}》", meta.title);
+                let (task_id, cancel, pause) =
+                    self.tasks.allocate_task("tts", label, &source_id, &book_id);
+                let tasks = self.tasks.clone();
+                let tid = task_id.clone();
+                let sem = self.tasks.semaphore();
+                let total = chapters.len() as u64;
+
+                self.runtime.spawn(async move {
+                    let Ok(_permit) = sem.acquire_owned().await else {
+                        tasks.mark_cancelled(&tid, "engine shutting down");
+                        return;
+                    };
+                    tasks.mark_running(&tid, total);
+                    match generate_audiobook(
+                        &book,
+                        &chapters,
+                        &opts,
+                        &out_dir,
+                        &cancel,
+                        &pause,
+                        |cur, tot, msg| {
+                            let pct = if tot == 0 {
+                                100.0
+                            } else {
+                                (cur as f32 / tot as f32) * 100.0
+                            };
+                            tasks.update_progress(&tid, "tts", cur as u64, tot as u64, pct, msg);
+                        },
+                    )
+                    .await
+                    {
+                        Ok(report) => tasks.mark_completed(
+                            &tid,
+                            &format!(
+                                "有声书合成完成（生成 {} 章，跳过 {} 章，失败 {} 章）",
+                                report.generated, report.skipped_existing, report.failed
+                            ),
+                            Some(report.output_dir.to_string_lossy().into_owned()),
+                        ),
+                        Err(SourceError::Cancelled) => {
+                            tasks.mark_cancelled(&tid, "cancelled by caller")
+                        }
+                        Err(err) => tasks.mark_failed(&tid, &redact_sensitive(&err.to_string())),
+                    }
+                });
+
+                EngineResponse::ok(json!({ "task_id": task_id }))
+            }
             EngineRequest::SourcesSetEnabled { source_id, enabled } => {
                 let mut cfg = self.current_config();
                 if source_id == "tomato" {
@@ -707,51 +913,6 @@ impl EngineState {
                     })
                     .unwrap_or_default();
                 EngineResponse::ok(json!({ "logs": entries }))
-            }
-            EngineRequest::ResolveShortLink { url } => {
-                let cfg = self.current_config();
-                let client = match HttpClient::new(HttpClientConfig {
-                    timeout_ms: cfg.network.timeout_ms.clamp(2_000, 10_000),
-                    max_retries: 0,
-                    proxy_url: if cfg.network.proxy_url.trim().is_empty() {
-                        None
-                    } else {
-                        Some(cfg.network.proxy_url.clone())
-                    },
-                    allow_private_network: cfg.network.allow_private_network,
-                    ..HttpClientConfig::default()
-                }) {
-                    Ok(c) => c,
-                    Err(e) => return EngineResponse::err("network_error", e.to_string()),
-                };
-                match self.runtime.block_on(client.resolve_short_link(&url)) {
-                    Ok(resolved) => {
-                        let sources = self.all_sources();
-                        let rule_prefixes: Vec<(String, String)> = sources
-                            .iter()
-                            .filter(|s| s.kind() == "rule_engine" && s.enabled())
-                            .map(|s| (s.id().to_string(), s.note().to_string()))
-                            .collect();
-                        let qimao_enabled = sources
-                            .iter()
-                            .any(|s| s.id() == "qimao-skeleton" && s.enabled());
-                        let parsed = parse_smart_input(&resolved, &rule_prefixes, qimao_enabled);
-                        EngineResponse::ok(json!({ "resolved_url": resolved, "parsed": parsed }))
-                    }
-                    Err(e) => EngineResponse::err("security_or_network_error", e.to_string()),
-                }
-            }
-            EngineRequest::BatchSearch { lines, min_score } => {
-                let cfg = self.current_config();
-                let ctx = self.request_ctx(&cfg);
-                let sources = self.all_sources();
-                let report = self.runtime.block_on(batch_search_books(
-                    &sources,
-                    &lines,
-                    min_score.clamp(0.1, 1.0),
-                    &ctx,
-                ));
-                EngineResponse::ok(json!({ "report": report }))
             }
             EngineRequest::SmokeTask { steps, interval_ms } => {
                 let task_id =
@@ -1030,6 +1191,7 @@ async fn execute_download_and_export(
             "txt" => ExportFormat::Txt,
             "chapter_txt" => ExportFormat::ChapterTxt,
             "html_zip" => ExportFormat::HtmlZip,
+            "pdf" => ExportFormat::Pdf,
             _ => ExportFormat::Epub,
         });
     let embed_images = args.embed_images.unwrap_or(cfg.export.embed_images);
@@ -1170,6 +1332,7 @@ async fn execute_download_and_export(
         ExportFormat::ChapterTxt => "chapter_txt",
         ExportFormat::Epub => "epub",
         ExportFormat::HtmlZip => "html_zip",
+        ExportFormat::Pdf => "pdf",
     };
     meta.last_exported_path = Some(out_path_str.clone());
     meta.last_export_format = Some(fmt_str.to_string());

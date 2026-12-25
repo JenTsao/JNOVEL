@@ -1,6 +1,8 @@
+pub mod app_update;
 pub mod archive;
 pub mod cache;
 pub mod config;
+pub mod config_perms;
 pub mod encoding;
 pub mod error;
 pub mod http;
@@ -14,6 +16,11 @@ pub mod security;
 pub mod traits;
 pub mod updates;
 
+pub use app_update::{
+    DEFAULT_UPDATE_REPO_NAME, DEFAULT_UPDATE_REPO_OWNER, ReleaseInfo, UpdateCheckReport,
+    check_github_release_update, check_release_update_url, dismiss_release_tag,
+    dismissed_release_tag, is_newer_version, parse_semver,
+};
 pub use archive::{
     Aes128CbcDecryptor, ArchiveLimits, extract_and_decrypt_zip, resolve_chapter_payload,
 };
@@ -25,6 +32,7 @@ pub use config::{
     ExportConfig, JnovelConfig, NetworkConfig, QimaoSourceConfig, SchedulerConfig, SourcesConfig,
     TomatoSourceConfig, load_config_with_recovery, save_config_atomic,
 };
+pub use config_perms::{ensure_regular_file, restrict_file_permissions};
 pub use encoding::{decode_html_bytes, encode_text_bytes};
 pub use error::SourceError;
 pub use http::{HttpClient, HttpClientConfig, HttpClientPool, TextResponse};

@@ -77,7 +77,8 @@ pub fn rank_and_filter_hits(
     filter_noise: bool,
 ) -> Vec<SearchHit> {
     for hit in &mut hits {
-        hit.score = score_search_hit(query, &hit.title, &hit.author);
+        let computed = score_search_hit(query, &hit.title, &hit.author);
+        hit.score = hit.score.max(computed).clamp(0.0, 1.0);
     }
     hits.sort_by(|a, b| {
         b.score

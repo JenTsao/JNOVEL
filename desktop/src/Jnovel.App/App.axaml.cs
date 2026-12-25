@@ -1,8 +1,10 @@
+using System.IO;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Jnovel.App.ViewModels;
 using Jnovel.App.Views;
+using Jnovel.Contracts;
 using Jnovel.Interop;
 
 namespace Jnovel.App;
@@ -23,7 +25,17 @@ public sealed partial class App : Application
             var vm = new MainWindowViewModel();
             try
             {
-                _engine = JnovelNativeEngine.Create();
+                var baseDir = AppContext.BaseDirectory;
+                var startupConfig = new JnovelConfigDto
+                {
+                    DataDir = Path.Combine(baseDir, "data"),
+                    DownloadDir = Path.Combine(baseDir, "downloads"),
+                    Sources = new SourcesConfigDto
+                    {
+                        RulePaths = [Path.Combine(baseDir, "config", "rules")]
+                    }
+                };
+                _engine = JnovelNativeEngine.Create(startupConfig);
                 vm.AttachEngine(_engine);
             }
             catch (Exception ex)
