@@ -35,7 +35,7 @@ hex = "0.4.3"
 html-escape = "0.2"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 pdf-writer = "0.16.0"
-quick-xml = "0.42.0"
+quick-xml = "0.43.0"
 regex = "1.13.2"
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls", "cookies", "gzip", "deflate", "brotli", "json", "socks", "stream", "charset", "http2"] }
 scraper = "0.29.0"
